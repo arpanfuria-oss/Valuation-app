@@ -1,0 +1,2511 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RODL Valuation</title>
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;500;600;700&family=DM+Sans:wght@300;400;500&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <script>
+// Minimal fuzzy search — Fuse.js compatible API
+class Fuse {
+  constructor(list, opts={}) {
+    this.list = list;
+    this.keys = opts.keys || [];
+    this.threshold = opts.threshold !== undefined ? opts.threshold : 0.4;
+  }
+  search(pattern) {
+    if (!pattern) return this.list.map(item=>({item}));
+    const p = pattern.toLowerCase();
+    const results = [];
+    this.list.forEach(item => {
+      let best = 1;
+      const texts = this.keys.length
+        ? this.keys.map(k => (item[k]||'').toLowerCase())
+        : [(item+'').toLowerCase()];
+      texts.forEach(t => {
+        const score = this._score(p, t);
+        if (score < best) best = score;
+      });
+      if (best <= this.threshold) results.push({item, score:best});
+    });
+    results.sort((a,b) => a.score - b.score);
+    return results;
+  }
+  _score(p, t) {
+    if (t === p) return 0;
+    if (t.includes(p)) return 0.1;
+    // Levenshtein-based score
+    const d = this._lev(p, t);
+    return Math.min(1, d / Math.max(p.length, t.length));
+  }
+  _lev(a, b) {
+    const m=a.length, n=b.length;
+    const dp=Array.from({length:m+1},(_,i)=>Array.from({length:n+1},(_,j)=>i?j?0:i:j));
+    for(let i=1;i<=m;i++) for(let j=1;j<=n;j++)
+      dp[i][j]=a[i-1]===b[j-1]?dp[i-1][j-1]:1+Math.min(dp[i-1][j],dp[i][j-1],dp[i-1][j-1]);
+    return dp[m][n];
+  }
+}
+</script>
+  <style>
+    *, *::before, *::after { box-sizing:border-box; margin:0; padding:0; }
+    :root {
+      --bg-primary:#141414; --bg-secondary:#1e1e1e; --bg-tertiary:#101010;
+      --bg-hover:#252525; --bg-card:#191919;
+      --text-primary:#f0f0ee; --text-secondary:#b8b6b0; --text-tertiary:#6e6c68;
+      --border-light:rgba(255,255,255,0.07); --border-mid:rgba(255,255,255,0.13); --border-strong:rgba(255,255,255,0.22);
+      --green:#4ade80; --green-dim:rgba(74,222,128,0.11);
+      --amber:#fbbf24; --amber-dim:rgba(251,191,36,0.11);
+      --red:#f87171; --blue:#5b9fd4; --purple:#9089d4;
+      --radius-md:8px; --radius-lg:12px;
+    }
+    body { font-family:'DM Sans',sans-serif; background:var(--bg-tertiary); min-height:100vh; color:var(--text-primary); }
+
+    /* topbar */
+    .topbar { display:flex; align-items:center; justify-content:space-between; padding:13px 28px; border-bottom:0.5px solid var(--border-light); background:var(--bg-primary); position:sticky; top:0; z-index:100; }
+    .wordmark-wrap { display:flex; align-items:center; gap:0; }
+    .wordmark-main { font-family:'Playfair Display',serif; font-size:21px; font-weight:700; color:var(--green); letter-spacing:0.07em; }
+    .wordmark-sep { width:1px; height:18px; background:var(--border-mid); margin:0 14px; }
+    .wordmark-sub { font-size:10px; color:var(--text-tertiary); letter-spacing:0.18em; text-transform:uppercase; }
+    .nav { display:flex; gap:1px; }
+    .nav-item { font-size:12.5px; color:var(--text-secondary); padding:6px 13px; border-radius:var(--radius-md); cursor:pointer; border:none; background:transparent; font-family:'DM Sans',sans-serif; transition:background .13s,color .13s; }
+    .nav-item:hover { background:var(--bg-hover); color:var(--text-primary); }
+    .nav-item.active { background:var(--bg-secondary); color:var(--green); font-weight:500; }
+    .nav-item.dim { opacity:.25; cursor:not-allowed; }
+    .nav-pip { display:inline-block; width:4px; height:4px; border-radius:50%; background:var(--border-mid); margin-left:5px; vertical-align:middle; position:relative; top:-1px; }
+    .topbar-r { display:flex; align-items:center; gap:10px; }
+    .mono-date { font-family:'DM Mono',monospace; font-size:11px; color:var(--text-tertiary); letter-spacing:.05em; }
+    .new-btn { font-size:12.5px; font-weight:500; padding:7px 16px; border-radius:var(--radius-md); border:0.5px solid var(--green); background:var(--green-dim); color:var(--green); cursor:pointer; font-family:'DM Sans',sans-serif; transition:background .15s; letter-spacing:.01em; }
+    .new-btn:hover { background:rgba(74,222,128,.2); }
+    .server-status { display:flex; align-items:center; gap:5px; font-size:11px; color:var(--text-tertiary); padding:5px 9px; border-radius:var(--radius-md); border:0.5px solid var(--border-light); background:var(--bg-secondary); }
+    .status-dot { width:6px; height:6px; border-radius:50%; background:var(--text-tertiary); flex-shrink:0; transition:background .3s; }
+    .status-dot.online  { background:var(--green); box-shadow:0 0 6px rgba(74,222,128,.4); }
+    .status-dot.offline { background:var(--red); }
+
+    /* toast */
+    .toast { position:fixed; bottom:24px; right:24px; padding:10px 16px; border-radius:var(--radius-md); font-size:12.5px; font-weight:500; opacity:0; transform:translateY(8px); transition:opacity .2s,transform .2s; pointer-events:none; z-index:999; max-width:300px; }
+    .toast.show { opacity:1; transform:translateY(0); }
+    .toast.ok   { background:#152b1e; border:0.5px solid #4ade80; color:#4ade80; }
+    .toast.err  { background:#2b1515; border:0.5px solid #f87171; color:#f87171; }
+    .toast.info { background:#151e2b; border:0.5px solid #5b9fd4; color:#5b9fd4; }
+
+    /* body — full width, tight padding for laptop */
+    .body { padding:24px 28px 56px; width:100%; }
+    .greeting { font-family:'DM Sans',sans-serif; font-size:19px; font-weight:600; color:var(--text-primary); letter-spacing:-.01em; }
+    .greeting-sub { font-size:12px; color:var(--text-tertiary); margin-left:10px; }
+    .sec-label { font-size:10px; font-weight:500; letter-spacing:.14em; text-transform:uppercase; color:var(--text-tertiary); margin-bottom:10px; }
+
+    /* metrics — amber accent on fee-related, green on completion */
+    .metrics { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; margin:20px 0 24px; }
+    .mcard { background:var(--bg-card); border:0.5px solid var(--border-light); border-radius:var(--radius-lg); padding:14px 16px; position:relative; overflow:hidden; }
+    .mcard::before { content:''; position:absolute; top:0; left:0; width:3px; height:100%; border-radius:2px 0 0 2px; }
+    .mcard:nth-child(1)::before { background:var(--amber); }
+    .mcard:nth-child(2)::before { background:var(--blue); }
+    .mcard:nth-child(3)::before { background:var(--purple); }
+    .mcard:nth-child(4)::before { background:var(--green); }
+    .mcard:nth-child(5)::before { background:var(--text-tertiary); }
+    .mlabel { font-size:10.5px; color:var(--text-tertiary); margin-bottom:6px; letter-spacing:.02em; }
+    .mvalue { font-family:'DM Mono',monospace; font-size:26px; font-weight:500; color:var(--text-primary); line-height:1; margin-bottom:4px; }
+    .msub { font-size:10.5px; color:var(--text-tertiary); }
+    .mac { display:none; }
+
+    /* main grid — use remaining space, sidebar wider */
+    .main-grid { display:grid; grid-template-columns:1fr 280px; gap:16px; align-items:start; }
+    .panel { background:var(--bg-card); border:0.5px solid var(--border-light); border-radius:var(--radius-lg); overflow:visible; }
+    .panel-header { display:flex; align-items:center; justify-content:space-between; padding:12px 18px; border-bottom:0.5px solid var(--border-light); flex-wrap:wrap; gap:8px; }
+    .panel-title { font-size:12.5px; font-weight:500; color:var(--text-primary); }
+    .filters { display:flex; gap:4px; flex-wrap:wrap; }
+    .chip { font-size:10.5px; padding:3px 9px; border-radius:20px; border:0.5px solid var(--border-light); background:transparent; color:var(--text-secondary); cursor:pointer; font-family:'DM Sans',sans-serif; transition:all .12s; }
+    .chip.on { background:var(--green-dim); color:var(--green); border-color:rgba(74,222,128,.25); }
+    .col-head { display:grid; grid-template-columns:20px 1.8fr 0.8fr 1.6fr 0.8fr 110px; gap:8px; align-items:center; padding:7px 18px; background:var(--bg-secondary); border-bottom:0.5px solid var(--border-light); position:relative; z-index:10; overflow:visible; }
+
+    /* sortable headers */
+    .ch { font-size:9.5px; font-weight:500; letter-spacing:.09em; text-transform:uppercase; color:var(--text-tertiary); display:flex; align-items:center; gap:4px; cursor:pointer; user-select:none; white-space:nowrap; }
+    .ch:hover { color:var(--text-secondary); }
+    .ch.sorted { color:var(--green); }
+    .sort-arrow { font-size:9px; opacity:0.5; }
+    .ch.sorted .sort-arrow { opacity:1; }
+
+    /* report tags inline */
+    .rtag { display:inline-block; font-size:9.5px; font-weight:500; padding:2px 6px; border-radius:4px; margin-right:3px; white-space:nowrap; }
+    .rtag-ca   { background:rgba(55,138,221,.14); color:#5b9fd4; }
+    .rtag-rv   { background:rgba(251,191,36,.14);  color:#fbbf24; }
+    .rtag-int  { background:rgba(83,74,183,.14);   color:#9089d4; }
+    .rtag-none { background:rgba(180,178,169,.1);  color:#7a7870; }
+    .report-line { display:flex; align-items:center; flex-wrap:wrap; gap:2px; margin-top:2px; }
+
+    .arow-wrap { border-bottom:0.5px solid var(--border-light); }
+    .arow-wrap:last-child { border-bottom:none; }
+    .arow { display:grid; grid-template-columns:20px 1.8fr 0.8fr 1.6fr 0.8fr 110px; gap:8px; align-items:center; padding:8px 18px; cursor:pointer; transition:background .1s; }
+    .arow:hover { background:var(--bg-hover); }
+    .chevron { font-size:8px; color:var(--text-tertiary); transition:transform .18s; display:flex; align-items:center; justify-content:center; user-select:none; }
+    .chevron.open { transform:rotate(90deg); }
+    .cname { font-size:12.5px; font-weight:500; color:var(--text-primary); margin-bottom:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .ctype { display:none; }
+    .ameta { font-size:11.5px; color:var(--text-secondary); font-family:'DM Mono',monospace; }
+    .ameta.amber { color:var(--amber); }
+
+    /* stage pill — clickable dropdown */
+    .pill-wrap { position:relative; display:inline-block; }
+    .pill { font-size:10px; font-weight:500; padding:3px 9px; border-radius:20px; display:inline-block; white-space:nowrap; cursor:pointer; user-select:none; transition:opacity .12s; }
+    .pill:hover { opacity:.8; }
+    .pill-menu { position:absolute; right:0; top:calc(100% + 4px); background:var(--bg-secondary); border:0.5px solid var(--border-mid); border-radius:var(--radius-md); z-index:300; min-width:155px; display:none; overflow:hidden; }
+    .pill-menu.open { display:block; }
+    .pill-menu-item { padding:8px 13px; font-size:11.5px; color:var(--text-secondary); cursor:pointer; transition:background .1s; white-space:nowrap; }
+    .pill-menu-item:hover { background:var(--bg-hover); color:var(--text-primary); }
+    .pill-menu-item.current { color:var(--green); font-weight:500; }
+    .p-bid      { background:rgba(251,191,36,.14);  color:#fbbf24; }
+    .p-data     { background:rgba(55,138,221,.14);  color:#5b9fd4; }
+    .p-working  { background:rgba(83,74,183,.17);   color:#9089d4; }
+    .p-report   { background:rgba(29,158,117,.14);  color:#3db88a; }
+    .p-signing  { background:rgba(99,153,34,.14);   color:#7db83a; }
+    .p-hold     { background:rgba(180,178,169,.11); color:#7a7870; }
+    .p-completed{ background:rgba(74,222,128,.1);   color:#4ade80; }
+
+    /* expanded row */
+    .expand-row { display:none; padding:12px 18px 14px 48px; background:var(--bg-secondary); border-top:0.5px solid var(--border-light); }
+    .expand-row.open { display:block; }
+    .exp-section { margin-bottom:12px; }
+    .exp-section-title { font-size:10px; font-weight:500; letter-spacing:.08em; text-transform:uppercase; color:var(--text-tertiary); margin-bottom:8px; }
+    .exp-reports { display:flex; flex-direction:column; gap:6px; }
+    .exp-report-row { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+    .report-tag { font-size:11px; color:var(--text-tertiary); background:var(--bg-card); border:0.5px solid var(--border-light); border-radius:var(--radius-md); padding:3px 9px; }
+    .report-tag.rv { border-color:rgba(251,191,36,.3); color:#fbbf24; }
+    .rv-flag { display:inline-flex; align-items:center; gap:4px; font-size:10px; color:#fbbf24; background:rgba(251,191,36,.08); border:0.5px solid rgba(251,191,36,.2); border-radius:var(--radius-md); padding:2px 8px; }
+    /* ── Expanded row 4-column file grid ── */
+    .exp-files { display:grid; grid-template-columns:repeat(4,1fr); gap:0; }
+    .exp-col { display:flex; flex-direction:column; padding:0 14px 10px 14px; border-right:0.5px solid var(--border-light); }
+    .exp-col:first-child { padding-left:0; }
+    .exp-col:last-child  { border-right:none; }
+    .exp-col-header { font-size:9.5px; font-weight:700; letter-spacing:.14em; text-transform:uppercase; color:var(--text-tertiary); margin-bottom:10px; padding-bottom:6px; border-bottom:0.5px solid var(--border-light); }
+    .exp-col-actions { display:flex; flex-direction:column; gap:5px; margin-bottom:10px; }
+    .exp-col-files   { display:flex; flex-direction:column; gap:5px; }
+    /* Action buttons */
+    .file-btn { display:inline-flex; align-items:center; gap:6px; font-size:11.5px; font-weight:500; color:var(--text-secondary); padding:5px 10px; border-radius:var(--radius-md); border:0.5px solid var(--border-mid); background:var(--bg-card); cursor:pointer; font-family:'DM Sans',sans-serif; transition:all .12s; white-space:nowrap; width:100%; box-sizing:border-box; }
+    .file-btn:hover:not(.disabled) { border-color:var(--green); color:var(--green); }
+    .file-btn.disabled { opacity:.28; cursor:not-allowed; }
+    .file-btn.act-upload   { border-color:rgba(74,222,128,.3);  color:var(--green); }
+    .file-btn.act-upload:hover   { background:rgba(74,222,128,.06); }
+    .file-btn.act-generate { border-color:rgba(251,191,36,.3);  color:var(--amber); }
+    .file-btn.act-generate:hover { background:rgba(251,191,36,.06); }
+    .file-btn.act-sign     { border-color:rgba(74,222,128,.3);  color:var(--green); }
+    .file-btn.act-sign:hover     { background:rgba(74,222,128,.06); }
+    .file-btn.act-version  { border-color:rgba(91,159,212,.3);  color:var(--blue); }
+    .file-btn.act-version:hover  { background:rgba(91,159,212,.06); }
+    /* File pills */
+    .file-pill { display:flex; align-items:center; gap:6px; font-size:11px; font-weight:500; color:var(--text-tertiary); padding:4px 8px; border-radius:var(--radius-md); background:var(--bg-secondary); border:0.5px solid transparent; cursor:pointer; font-family:'DM Mono',monospace; transition:all .12s; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }
+    .file-pill .pill-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; min-width:0; }
+    .file-pill:hover { border-color:var(--border-mid); color:var(--text-primary); }
+    .file-pill.found  { color:var(--text-secondary); border-color:var(--border-light); }
+    .file-pill.found:hover { border-color:var(--green); color:var(--green); }
+    .file-pill.missing { opacity:.35; cursor:default; text-decoration:line-through; }
+    .file-pill.signed-pill { color:var(--green); border-color:rgba(74,222,128,.3); background:rgba(74,222,128,.05); }
+    .file-pill.signed-pill:hover { border-color:var(--green); }
+    .pill-del { flex-shrink:0; width:14px; height:14px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:9px; color:var(--text-tertiary); background:transparent; border:none; cursor:pointer; opacity:0; transition:opacity .1s; padding:0; }
+    .file-pill:hover .pill-del { opacity:1; }
+    .pill-del:hover { color:var(--red) !important; opacity:1 !important; }
+    .exp-divider { border:none; border-top:0.5px solid var(--border-light); margin:10px 0; }
+
+    /* billing */
+    .billing-table { width:100%; border-collapse:collapse; font-size:12px; }
+    .billing-table th { font-size:10px; font-weight:500; letter-spacing:.06em; text-transform:uppercase; color:var(--text-tertiary); padding:4px 8px 6px 0; text-align:left; }
+    .billing-table td { padding:6px 8px 6px 0; color:var(--text-secondary); border-top:0.5px solid var(--border-light); vertical-align:middle; }
+    .billing-table td:first-child { font-family:'DM Mono',monospace; color:var(--text-primary); }
+    .b-status-raised    { display:inline-block; font-size:10px; padding:2px 8px; border-radius:20px; background:rgba(251,191,36,.12); color:#fbbf24; }
+    .b-status-received  { display:inline-block; font-size:10px; padding:2px 8px; border-radius:20px; background:rgba(74,222,128,.1);  color:#4ade80; }
+    .add-billing-btn { display:inline-flex; align-items:center; gap:5px; font-size:11px; color:var(--green); background:transparent; border:0.5px dashed rgba(74,222,128,.3); border-radius:var(--radius-md); padding:5px 12px; cursor:pointer; font-family:'DM Sans',sans-serif; transition:all .12s; margin-top:8px; }
+    .add-billing-btn:hover { background:var(--green-dim); }
+
+    /* sidebar */
+    .sidebar { display:flex; flex-direction:column; gap:12px; }
+    .scard { background:var(--bg-card); border:0.5px solid var(--border-light); border-radius:var(--radius-lg); padding:14px 16px; }
+    .stitle { font-size:10px; font-weight:500; letter-spacing:.12em; text-transform:uppercase; color:var(--text-tertiary); margin-bottom:12px; }
+    .pipe-row { display:flex; align-items:center; justify-content:space-between; padding:6px 0; border-bottom:0.5px solid var(--border-light); }
+    .pipe-row:last-child { border-bottom:none; }
+    .pipe-stage { font-size:11.5px; color:var(--text-secondary); }
+    .pipe-right { display:flex; align-items:center; gap:8px; }
+    .pipe-bar-w { width:48px; height:2px; background:var(--border-light); border-radius:2px; overflow:hidden; }
+    .pipe-bar { height:100%; border-radius:2px; }
+    .pipe-n { font-family:'DM Mono',monospace; font-size:11.5px; font-weight:500; color:var(--text-primary); min-width:14px; text-align:right; }
+    .act-item { display:flex; gap:8px; padding:7px 0; border-bottom:0.5px solid var(--border-light); align-items:flex-start; }
+    .act-item:last-child { border-bottom:none; }
+    .act-dot { width:5px; height:5px; border-radius:50%; margin-top:5px; flex-shrink:0; }
+    .act-text { font-size:11.5px; color:var(--text-secondary); line-height:1.5; }
+    .act-time { font-family:'DM Mono',monospace; font-size:10.5px; color:var(--text-tertiary); margin-top:2px; }
+    .cs-row { display:flex; align-items:center; padding:7px 10px; border-radius:var(--radius-md); border:0.5px dashed var(--border-light); margin-bottom:6px; }
+    .cs-row:last-child { margin-bottom:0; }
+    .cs-text { font-size:11.5px; color:var(--text-tertiary); }
+
+    /* ── Excel-style filter headers ── */
+    .fh { position:relative; display:flex; align-items:center; gap:4px; cursor:pointer; user-select:none; padding:2px 4px; border-radius:4px; transition:background .1s; }
+    .fh:hover { background:var(--bg-hover); }
+    .fh.filtered .fh-label { color:var(--green); }
+    .fh.filtered .fh-icon  { color:var(--green); }
+    .fh.sorted   .fh-label { color:var(--amber); }
+    .fh.sorted   .fh-icon  { color:var(--amber); }
+    .fh-label { font-size:9.5px; font-weight:500; letter-spacing:.09em; text-transform:uppercase; color:var(--text-tertiary); }
+    .fh-icon  { font-size:9px; color:var(--text-tertiary); flex-shrink:0; }
+    .fh-menu {
+      display:none; position:fixed; min-width:180px;
+      background:#252525; border:0.5px solid var(--border-mid);
+      border-radius:var(--radius-md); z-index:9999; overflow:hidden;
+      box-shadow:0 6px 24px rgba(0,0,0,.6);
+    }
+    .fh-menu.open { display:block; }
+    .fhm-item { padding:8px 14px; font-size:12px; color:var(--text-secondary); cursor:pointer; transition:background .1s; white-space:nowrap; }
+    .fhm-item:hover { background:var(--bg-hover); color:var(--text-primary); }
+    .fhm-item.active { color:var(--green); font-weight:500; }
+    .fhm-sep { height:0.5px; background:var(--border-light); margin:3px 0; }
+
+
+    /* ── Startup check screen ── */
+    .check-item { display:flex; align-items:center; gap:14px; padding:12px 16px; border-radius:var(--radius-md); background:var(--bg-secondary); border:0.5px solid var(--border-light); }
+    .check-icon { width:22px; height:22px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:12px; flex-shrink:0; }
+    .check-icon.ok      { background:rgba(74,222,128,.15);  color:var(--green); }
+    .check-icon.fail    { background:rgba(248,113,113,.15); color:var(--red); }
+    .check-icon.pending { background:rgba(180,178,169,.1);  color:var(--text-tertiary); }
+    .check-icon.spin    { background:rgba(91,159,212,.12);  color:var(--blue); animation:spin .8s linear infinite; }
+    @keyframes spin { from{transform:rotate(0deg)} to{transform:rotate(360deg)} }
+    .check-label   { font-size:13px; font-weight:500; color:var(--text-primary); }
+    .check-sub     { font-size:11px; color:var(--text-tertiary); margin-top:2px; }
+    .check-action  { margin-left:auto; font-size:11px; color:var(--blue); text-decoration:none; cursor:pointer; }
+    /* ── Client floating card ── */
+    .cpanel-overlay { display:none; position:fixed; inset:0; z-index:300; }
+    .cpanel-overlay.open { display:block; }
+    .cpanel {
+      display:none; position:fixed; z-index:400;
+      width:680px; max-width:95vw; max-height:85vh;
+      background:var(--bg-card); border:0.5px solid var(--border-mid);
+      border-radius:var(--radius-lg); box-shadow:0 8px 40px rgba(0,0,0,.7);
+      top:50%; left:50%; transform:translate(-50%,-50%);
+      overflow:hidden;
+    }
+    .cpanel.open { display:block; }
+    .cpanel-header { padding:14px 16px 10px; border-bottom:0.5px solid var(--border-light); display:flex; align-items:flex-start; justify-content:space-between; }
+    .cpanel-title { font-size:13px; font-weight:600; color:var(--text-primary); margin-bottom:2px; letter-spacing:-.01em; }
+    .cpanel-sub { font-size:10px; color:var(--text-tertiary); }
+    .cpanel-close { background:transparent; border:none; color:var(--text-tertiary); font-size:15px; cursor:pointer; padding:1px 5px; border-radius:var(--radius-md); line-height:1; }
+    .cpanel-close:hover { background:var(--bg-hover); color:var(--text-primary); }
+    .cpanel-body { padding:0; display:flex; min-height:0; }
+    .cpanel-section-title { font-size:9.5px; font-weight:500; letter-spacing:.1em; text-transform:uppercase; color:var(--text-tertiary); margin-bottom:8px; }
+    .cpanel-field { display:flex; justify-content:space-between; align-items:baseline; padding:5px 0; border-bottom:0.5px solid var(--border-light); gap:8px; }
+    .cpanel-field:last-child { border-bottom:none; }
+    .cpanel-label { font-size:10.5px; color:var(--text-tertiary); flex-shrink:0; }
+    .cpanel-value { font-size:11px; color:var(--text-primary); font-weight:500; text-align:right; word-break:break-word; }
+    .cpanel-value.empty { color:var(--text-tertiary); font-weight:400; font-style:italic; }
+    .cpanel-divider { border:none; border-top:0.5px solid var(--border-light); margin:10px 0; }
+
+    /* assignment tabs */
+    .cpanel-tabs { display:flex; gap:4px; flex-wrap:wrap; margin-bottom:10px; }
+    .cpanel-tab { font-size:10.5px; font-weight:500; padding:3px 10px; border-radius:20px; border:0.5px solid var(--border-light); background:transparent; color:var(--text-secondary); cursor:pointer; font-family:'DM Sans',sans-serif; transition:all .12s; white-space:nowrap; }
+    .cpanel-tab.active { background:var(--green-dim); color:var(--green); border-color:rgba(74,222,128,.3); }
+    .cpanel-assign-detail { font-size:11px; }
+
+
+    .cpanel-col { padding:16px; flex:1; overflow-y:auto; max-height:calc(85vh - 60px); }
+    .cpanel-col-left { border-right:0.5px solid var(--border-light); min-width:0; }
+    .cpanel-col-right { min-width:0; }
+    /* changelog */
+    .changelog { margin-top:8px; }
+    .changelog-item { display:flex; gap:8px; padding:5px 0; border-bottom:0.5px solid var(--border-light); font-size:10.5px; }
+    .changelog-item:last-child { border-bottom:none; }
+    .changelog-time { color:var(--text-tertiary); white-space:nowrap; flex-shrink:0; font-family:'DM Mono',monospace; font-size:10px; }
+    .changelog-text { color:var(--text-secondary); }
+    .changelog-field { color:var(--amber); font-weight:500; }
+    .changelog-old { color:var(--text-tertiary); text-decoration:line-through; }
+    .changelog-new { color:var(--green); font-weight:500; }
+    /* edit inputs */
+    .cpanel-input { width:100%; background:var(--bg-secondary); border:0.5px solid var(--border-mid); border-radius:var(--radius-md); color:var(--text-primary); font-family:'DM Sans',sans-serif; font-size:12px; padding:6px 10px; outline:none; transition:border-color .15s; }
+    .cpanel-input:focus { border-color:var(--green); }
+
+    .cpanel-save-btn { font-size:11px; font-weight:500; padding:5px 12px; border-radius:var(--radius-md); border:0.5px solid var(--green); background:var(--green-dim); color:var(--green); cursor:pointer; font-family:'DM Sans',sans-serif; }
+    .cpanel-cancel-btn { font-size:11px; font-weight:500; padding:5px 10px; border-radius:var(--radius-md); border:0.5px solid var(--border-mid); background:transparent; color:var(--text-secondary); cursor:pointer; font-family:'DM Sans',sans-serif; }
+    .cpanel-edit-btn { font-size:10.5px; color:var(--green); background:transparent; border:none; cursor:pointer; padding:0; font-family:'DM Sans',sans-serif; text-decoration:underline; text-underline-offset:2px; }
+    ::-webkit-scrollbar { width:6px; }
+    ::-webkit-scrollbar-track { background:transparent; }
+    ::-webkit-scrollbar-thumb { background:var(--border-mid); border-radius:3px; }
+
+    /* modal */
+    .modal-overlay { display:none; position:fixed; inset:0; background:rgba(0,0,0,.78); z-index:200; align-items:flex-start; justify-content:center; padding:32px 16px; overflow-y:auto; }
+    .modal-overlay.open { display:flex; }
+    .modal { background:var(--bg-card); border:0.5px solid var(--border-mid); border-radius:var(--radius-lg); width:620px; max-width:100%; padding:28px 28px 24px; margin:auto; }
+    .modal-header { display:flex; align-items:flex-start; justify-content:space-between; margin-bottom:24px; }
+    .modal-title { font-family:'DM Sans',sans-serif; font-size:17px; font-weight:600; color:var(--text-primary); }
+    .modal-sub { font-size:12px; color:var(--text-tertiary); margin-top:4px; }
+    .modal-close { background:transparent; border:none; color:var(--text-tertiary); font-size:20px; cursor:pointer; padding:2px 6px; border-radius:var(--radius-md); line-height:1; transition:background .12s; }
+    .modal-close:hover { background:var(--bg-hover); color:var(--text-primary); }
+    .sec-head { font-size:11px; font-weight:500; letter-spacing:.08em; text-transform:uppercase; color:var(--text-tertiary); padding-bottom:8px; border-bottom:0.5px solid var(--border-light); margin-bottom:16px; margin-top:22px; }
+    .field { margin-bottom:16px; }
+    .field-row { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-bottom:16px; }
+    .flabel { font-size:11px; font-weight:500; letter-spacing:.06em; text-transform:uppercase; color:var(--text-tertiary); margin-bottom:7px; display:block; }
+    .finput,.fselect { width:100%; background:var(--bg-secondary); border:0.5px solid var(--border-mid); border-radius:var(--radius-md); color:var(--text-primary); font-family:'DM Sans',sans-serif; font-size:13px; padding:9px 12px; outline:none; transition:border-color .15s; appearance:none; }
+    .finput:focus,.fselect:focus { border-color:var(--green); }
+    input[type="date"] { color-scheme:dark; }
+    input[type="date"]::-webkit-calendar-picker-indicator { filter:brightness(10); opacity:0.6; cursor:pointer; }
+    input[type="date"]::-webkit-calendar-picker-indicator:hover { opacity:1; }
+    .finput::placeholder { color:var(--text-tertiary); }
+    .fselect option { background:#1c1c1c; color:var(--text-primary); }
+    .field-hint { font-size:11px; color:var(--text-tertiary); margin-top:5px; line-height:1.5; }
+    .autocomplete-wrap { position:relative; }
+    .autocomplete-list { position:absolute; top:100%; left:0; right:0; background:var(--bg-secondary); border:0.5px solid var(--border-mid); border-radius:var(--radius-md); z-index:300; margin-top:3px; overflow:hidden; display:none; }
+    .autocomplete-list.open { display:block; }
+    .ac-item { padding:9px 12px; font-size:13px; color:var(--text-primary); cursor:pointer; border-bottom:0.5px solid var(--border-light); transition:background .1s; }
+    .ac-item:last-child { border-bottom:none; }
+    .ac-item:hover { background:var(--bg-hover); }
+    .ac-item .ac-sub { font-size:11px; color:var(--text-tertiary); margin-top:1px; }
+    .ac-new { color:var(--green); }
+    .new-client-box { background:var(--bg-secondary); border:0.5px solid var(--border-light); border-radius:var(--radius-md); padding:14px; margin-top:10px; display:none; }
+    .new-client-box.open { display:block; }
+    .new-client-label { font-size:11px; color:var(--green); font-weight:500; margin-bottom:12px; }
+    .fee-wrap { display:flex; }
+    .fee-currency { background:var(--bg-hover); border:0.5px solid var(--border-mid); border-right:none; border-radius:var(--radius-md) 0 0 var(--radius-md); padding:9px 12px; font-size:13px; color:var(--text-tertiary); min-width:44px; display:flex; align-items:center; justify-content:center; }
+    .fee-input { border-radius:0; border-left:none; flex:1; }
+    .fee-select { background:var(--bg-hover); border:0.5px solid var(--border-mid); border-left:none; border-radius:0 var(--radius-md) var(--radius-md) 0; padding:9px 10px; font-size:12px; color:var(--text-secondary); cursor:pointer; font-family:'DM Sans',sans-serif; outline:none; appearance:none; }
+    .report-card { background:var(--bg-secondary); border:0.5px solid var(--border-light); border-radius:var(--radius-md); padding:14px; margin-bottom:10px; }
+    .report-card-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; }
+    .report-card-title { font-size:12px; font-weight:500; color:var(--text-secondary); }
+    .remove-report { background:transparent; border:none; color:var(--text-tertiary); font-size:16px; cursor:pointer; padding:0 4px; line-height:1; }
+    .remove-report:hover { color:var(--red); }
+    .add-report-btn { display:flex; align-items:center; gap:6px; font-size:12px; font-weight:500; color:var(--green); background:transparent; border:0.5px dashed rgba(74,222,128,.3); border-radius:var(--radius-md); padding:8px 14px; cursor:pointer; font-family:'DM Sans',sans-serif; transition:all .12s; width:100%; justify-content:center; margin-bottom:10px; }
+    .add-report-btn:hover { background:var(--green-dim); }
+    .add-report-btn:disabled { opacity:.3; cursor:not-allowed; }
+    .rv-notice { font-size:11px; color:#fbbf24; background:rgba(251,191,36,.08); border:0.5px solid rgba(251,191,36,.2); border-radius:var(--radius-md); padding:7px 12px; display:none; }
+    .folder-preview { background:var(--bg-secondary); border:0.5px solid var(--border-light); border-radius:var(--radius-md); padding:10px 14px; font-family:'DM Mono',monospace; font-size:11px; color:var(--text-tertiary); word-break:break-all; line-height:1.8; }
+    .folder-preview .hl { color:var(--green); }
+    .modal-divider { border:none; border-top:0.5px solid var(--border-light); margin:20px 0; }
+    .modal-actions { display:flex; justify-content:flex-end; gap:10px; margin-top:24px; }
+    .btn-cancel { font-size:13px; font-weight:500; padding:8px 18px; border-radius:var(--radius-md); border:0.5px solid var(--border-mid); background:transparent; color:var(--text-secondary); cursor:pointer; font-family:'DM Sans',sans-serif; transition:all .12s; }
+    .btn-cancel:hover { background:var(--bg-hover); color:var(--text-primary); }
+    .btn-create { font-size:13px; font-weight:500; padding:8px 22px; border-radius:var(--radius-md); border:0.5px solid var(--green); background:var(--green-dim); color:var(--green); cursor:pointer; font-family:'DM Sans',sans-serif; transition:background .15s; }
+    .btn-create:hover:not(:disabled) { background:rgba(74,222,128,.22); }
+    .btn-create:disabled { opacity:.35; cursor:not-allowed; }
+    .req { color:#f87171; margin-left:2px; }
+
+    /* billing mini modal */
+    .mini-modal { display:none; position:fixed; inset:0; background:rgba(0,0,0,.72); z-index:400; align-items:center; justify-content:center; }
+    .mini-modal.open { display:flex; }
+    .mini-box { background:var(--bg-card); border:0.5px solid var(--border-mid); border-radius:var(--radius-lg); width:440px; max-width:95vw; padding:24px; }
+    .mini-title { font-family:'DM Sans',sans-serif; font-size:15px; font-weight:600; color:var(--text-primary); margin-bottom:18px; }
+
+    /* ── Settings page ── */
+    .settings-page { display:none; padding:24px 28px 56px; width:100%; }
+    .settings-page.active { display:block; }
+    .home-page { display:block; }
+    .home-page.hidden { display:none; }
+    .settings-section { background:var(--bg-card); border:0.5px solid var(--border-light); border-radius:var(--radius-lg); padding:24px 28px; margin-bottom:20px; }
+    .settings-section-title { font-family:'DM Sans',sans-serif; font-size:15px; font-weight:600; color:var(--text-primary); margin-bottom:4px; }
+    .settings-section-sub { font-size:12px; color:var(--text-tertiary); margin-bottom:20px; }
+    .settings-row { display:flex; align-items:center; justify-content:space-between; padding:12px 0; border-bottom:0.5px solid var(--border-light); gap:16px; }
+    .settings-row:last-child { border-bottom:none; padding-bottom:0; }
+    .settings-row:first-of-type { padding-top:0; }
+    .settings-label { font-size:13px; color:var(--text-primary); font-weight:500; }
+    .settings-hint { font-size:11px; color:var(--text-tertiary); margin-top:2px; }
+    .settings-input { background:var(--bg-secondary); border:0.5px solid var(--border-mid); border-radius:var(--radius-md); color:var(--text-primary); font-family:'DM Sans',sans-serif; font-size:13px; padding:7px 12px; outline:none; transition:border-color .15s; width:180px; }
+    .settings-input:focus { border-color:var(--green); }
+    .settings-btn { font-size:12px; font-weight:500; padding:6px 14px; border-radius:var(--radius-md); border:0.5px solid var(--border-mid); background:transparent; color:var(--text-secondary); cursor:pointer; font-family:'DM Sans',sans-serif; transition:all .12s; }
+    .settings-btn:hover { background:var(--bg-hover); color:var(--text-primary); }
+    .settings-btn.green { border-color:var(--green); color:var(--green); background:var(--green-dim); }
+    .settings-btn.green:hover { background:rgba(74,222,128,.22); }
+    .settings-btn.red { border-color:rgba(248,113,113,.4); color:#f87171; background:rgba(248,113,113,.08); }
+    .settings-btn.red:hover { background:rgba(248,113,113,.16); }
+    .analyst-tag { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--text-secondary); background:var(--bg-secondary); border:0.5px solid var(--border-light); border-radius:20px; padding:4px 10px; margin:3px; }
+    .analyst-tag button { background:none; border:none; color:var(--text-tertiary); cursor:pointer; font-size:14px; line-height:1; padding:0; }
+    .analyst-tag button:hover { color:#f87171; }
+    .analyst-wrap { display:flex; flex-wrap:wrap; gap:4px; margin-top:10px; }
+    .danger-zone { border-color:rgba(248,113,113,.2); }
+    .danger-title { color:#f87171; }
+    .delete-list { margin-top:12px; }
+    .delete-row { display:flex; align-items:center; justify-content:space-between; padding:10px 0; border-bottom:0.5px solid var(--border-light); gap:12px; }
+    .delete-row:last-child { border-bottom:none; }
+    .delete-client { font-size:13px; color:var(--text-primary); font-weight:500; }
+    .delete-meta { font-size:11px; color:var(--text-tertiary); margin-top:2px; }
+    .path-display { font-family:'DM Mono',monospace; font-size:11px; color:var(--text-tertiary); background:var(--bg-secondary); border:0.5px solid var(--border-light); border-radius:var(--radius-md); padding:7px 12px; flex:1; word-break:break-all; }
+
+    /* confirm delete modal */
+    .confirm-overlay { display:none; position:fixed; inset:0; background:rgba(0,0,0,.82); z-index:500; align-items:center; justify-content:center; }
+    .confirm-overlay.open { display:flex; }
+    .confirm-box { background:var(--bg-card); border:0.5px solid rgba(248,113,113,.3); border-radius:var(--radius-lg); width:420px; max-width:95vw; padding:28px; }
+    .confirm-title { font-family:'DM Sans',sans-serif; font-size:16px; font-weight:600; color:#f87171; margin-bottom:8px; }
+    .confirm-body { font-size:13px; color:var(--text-secondary); line-height:1.6; margin-bottom:18px; }
+    .confirm-input-label { font-size:11px; font-weight:500; letter-spacing:.06em; text-transform:uppercase; color:var(--text-tertiary); margin-bottom:7px; display:block; }
+    .confirm-input { width:100%; background:var(--bg-secondary); border:0.5px solid rgba(248,113,113,.3); border-radius:var(--radius-md); color:var(--text-primary); font-family:'DM Sans',sans-serif; font-size:13px; padding:9px 12px; outline:none; }
+    .confirm-input:focus { border-color:#f87171; }
+    .confirm-actions { display:flex; justify-content:flex-end; gap:10px; margin-top:18px; }
+  </style>
+</head>
+<body>
+
+  <!-- topbar -->
+  <div class="topbar">
+    <div class="wordmark-wrap">
+      <span class="wordmark-main">RODL</span>
+      <div class="wordmark-sep"></div>
+      <span class="wordmark-sub">Valuation Practice</span>
+    </div>
+    <nav class="nav">
+      <button class="nav-item active">Home</button>
+      <button class="nav-item">Assignments</button>
+      <button class="nav-item">Reports</button>
+      <button class="nav-item dim">Billing <span class="nav-pip"></span></button>
+      <button class="nav-item dim">Pipeline <span class="nav-pip"></span></button>
+      <button class="nav-item" id="nav-settings">Settings</button>
+    </nav>
+    <div class="topbar-r">
+      <div class="server-status" id="server-status">
+        <div class="status-dot" id="status-dot"></div>
+        <span id="status-text">Connecting...</span>
+      </div>
+      <span class="mono-date" id="rdate"></span>
+      <button class="new-btn" id="open-modal-btn">+ New Assignment</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <input type="file" id="irl-upload-input" accept=".xlsx,.xlsm,.xls" style="display:none;" />
+
+  <!-- ══════════ NEW ASSIGNMENT MODAL ══════════ -->
+  <div class="modal-overlay" id="modal-overlay">
+    <div class="modal">
+      <div class="modal-header">
+        <div>
+          <div class="modal-title">New Assignment</div>
+          <div class="modal-sub">Creates folder, copies templates and wires reports automatically.</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button id="dev-fill-btn" style="font-size:11px;padding:4px 10px;border-radius:var(--radius-md);border:0.5px dashed rgba(251,191,36,0.4);background:rgba(251,191,36,0.08);color:#fbbf24;cursor:pointer;font-family:DM Sans,sans-serif;">&#x1F9EA; Test data</button>
+          <button class="modal-close" id="close-modal-btn">&#x2715;</button>
+        </div>
+      </div>
+
+      <div class="sec-head">Client</div>
+      <div class="field">
+        <label class="flabel">Client name <span class="req">*</span></label>
+        <div class="autocomplete-wrap">
+          <input class="finput" id="f-client" type="text" placeholder="Start typing — existing clients will appear" autocomplete="off" />
+          <div class="autocomplete-list" id="ac-list"></div>
+        </div>
+      </div>
+      <div class="new-client-box" id="new-client-box">
+        <div class="new-client-label">New client — fill profile once, saved permanently</div>
+        <div class="field-row">
+          <div><label class="flabel">Short name <span class="req">*</span></label><input class="finput" id="f-short" type="text" placeholder="e.g. Tyrolit" /></div>
+          <div><label class="flabel">CIN / Reg. number</label><input class="finput" id="f-cin" type="text" placeholder="Optional" /></div>
+        </div>
+        <div class="field-row">
+          <div><label class="flabel">Sector</label><input class="finput" id="f-sector" type="text" placeholder="e.g. Manufacturing" /></div>
+          <div><label class="flabel">Parent country</label><input class="finput" id="f-country" type="text" placeholder="e.g. Germany" /></div>
+        </div>
+      </div>
+
+      <div class="sec-head">Assignment details</div>
+      <div class="field">
+        <label class="flabel">Project name <span class="req">*</span></label>
+        <input class="finput" id="f-project" type="text" placeholder="e.g. Tyrolit — Primary Infusion Nov 2025" autocomplete="off" />
+      </div>
+      <div class="field-row">
+        <div>
+          <label class="flabel">Transaction type <span class="req">*</span></label>
+          <select class="fselect" id="f-transaction">
+            <option value="">— Select —</option>
+            <option>Primary Infusion</option>
+            <option>Share Transfer</option>
+            <option>ECB Conversion</option>
+            <option>Fair Valuation</option>
+            <option>PPA</option>
+            <option>Merger / Demerger</option>
+            <option>Target Search</option>
+            <option>Ratio Analysis</option>
+          </select>
+        </div>
+        <div>
+          <label class="flabel">Value date <span class="req">*</span></label>
+          <input class="finput" id="f-date" type="date" />
+        </div>
+      </div>
+      <div class="field-row">
+        <div>
+          <label class="flabel">Start date</label>
+          <input class="finput" id="f-start" type="date" />
+        </div>
+        <div>
+          <label class="flabel">RODL Person <span class="req">*</span></label>
+          <select class="fselect" id="f-analyst"></select>
+        </div>
+      </div>
+      <div class="field-row">
+        <div>
+          <label class="flabel">Report date</label>
+          <input class="finput" id="f-report-date" type="date" />
+        </div>
+        <div></div>
+      </div>
+      <div class="field-row">
+        <div>
+          <label class="flabel">Current stage</label>
+          <select class="fselect" id="f-stage">
+            <option value="bid">Bid submitted</option>
+            <option value="data">Data pending</option>
+            <option value="working">Working pending</option>
+            <option value="report">Report pending</option>
+            <option value="signing">Signing pending</option>
+            <option value="hold">At hold</option>
+            <option value="completed">Completed</option>
+          </select>
+        </div>
+        <div>
+          <label class="flabel">Fee</label>
+          <div class="fee-wrap">
+            <div class="fee-currency" id="fee-symbol">€</div>
+            <input class="finput fee-input" id="f-fee" type="number" placeholder="0" />
+            <select class="fee-select" id="f-currency"><option value="EUR">EUR</option><option value="INR">INR</option></select>
+          </div>
+          <div class="field-hint" id="fee-converted"></div>
+        </div>
+      </div>
+      <div class="field">
+        <label class="flabel">Remarks</label>
+        <input class="finput" id="f-remarks" type="text" placeholder="Optional notes" autocomplete="off" />
+      </div>
+
+      <div class="sec-head">Reports</div>
+      <div id="report-cards"></div>
+      <button class="add-report-btn" id="add-report-btn">+ Add report</button>
+      <div class="rv-notice" id="rv-notice">&#9888; One or more RV reports required — tracked but issued externally. No template will be copied.</div>
+
+      <hr class="modal-divider" />
+      <div class="sec-head" style="margin-top:0;">Folder that will be created</div>
+      <div class="folder-preview">
+        C:\RODL\Assignments\<span class="hl" id="preview-client">...</span>\<span class="hl" id="preview-assign">...</span><br>
+        &nbsp;&nbsp;&#x251C; 01_Client_Data<br>
+        &nbsp;&nbsp;&#x251C; 02_IRL &nbsp;<span id="preview-irl" style="color:var(--green);"></span><br>
+        &nbsp;&nbsp;&#x251C; 03_Working &nbsp;<span id="preview-dcf" style="color:var(--green);"></span><br>
+        &nbsp;&nbsp;&#x251C; 04_Reports &nbsp;<span id="preview-reports" style="color:var(--green);"></span><br>
+        &nbsp;&nbsp;&#x251C; 05_Signed_PDFs<br>
+        &nbsp;&nbsp;&#x2514; 06_Source_Documents
+      </div>
+
+      <div class="modal-actions">
+        <button class="btn-cancel" id="cancel-btn">Cancel</button>
+        <button class="btn-create" id="create-btn" disabled>Create assignment</button>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- ══════════ SETTINGS PAGE ══════════ -->
+  <div class="settings-page" id="settings-page">
+    <div style="margin-bottom:28px;">
+      <span class="greeting">Settings</span>
+      <span class="greeting-sub">Manage your preferences and data.</span>
+    </div>
+
+    <!-- Exchange rate -->
+    <div class="settings-section">
+      <div class="settings-section-title">Currency</div>
+      <div class="settings-section-sub">Used to convert between EUR and INR across the app.</div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-label">EUR → INR exchange rate</div>
+          <div class="settings-hint">Applied to all fee conversions. Update as needed.</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="font-size:12px;color:var(--text-tertiary);">1 EUR =</span>
+          <input class="settings-input" id="s-rate" type="number" style="width:100px;" />
+          <span style="font-size:12px;color:var(--text-tertiary);">INR</span>
+          <button class="settings-btn green" id="s-rate-save">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Template paths -->
+    <div class="settings-section">
+      <div class="settings-section-title">Template paths</div>
+      <div class="settings-section-sub">Where your master templates live. The server copies from these locations on every new assignment.</div>
+      <div class="settings-row">
+        <div><div class="settings-label">IRL template</div><div class="settings-hint">IRL_Template.xlsx</div></div>
+        <div class="path-display">C:\RODL\Templates\IRL_Template.xlsx</div>
+      </div>
+      <div class="settings-row">
+        <div><div class="settings-label">DCF template</div><div class="settings-hint">DCF_Template.xlsx</div></div>
+        <div class="path-display">C:\RODL\Templates\DCF_Template.xlsx</div>
+      </div>
+      <div class="settings-row">
+        <div><div class="settings-label">Report templates</div><div class="settings-hint">All .docx report templates</div></div>
+        <div class="path-display">C:\RODL\Templates\</div>
+      </div>
+      <div class="settings-row">
+        <div><div class="settings-label">Assignments folder</div><div class="settings-hint">Root working directory</div></div>
+        <div class="path-display">C:\RODL\Assignments\</div>
+      </div>
+    </div>
+
+    <!-- Analyst list -->
+    <div class="settings-section">
+      <div class="settings-section-title">RODL team</div>
+      <div class="settings-section-sub">People who can be assigned to engagements. Changes apply to all future assignments.</div>
+      <div class="analyst-wrap" id="s-analyst-wrap"></div>
+      <div style="display:flex;gap:8px;margin-top:14px;">
+        <input class="settings-input" id="s-new-analyst" type="text" placeholder="Add new person" style="width:200px;" />
+        <button class="settings-btn green" id="s-add-analyst">Add</button>
+      </div>
+    </div>
+
+    <!-- System status -->
+    <div class="settings-section">
+      <div class="settings-section-title">System status</div>
+      <div class="settings-section-sub">Dependencies required to run RODL.</div>
+      <div id="settings-system-status">
+        <div style="font-size:12px;color:var(--text-tertiary);">Run a check to see status.</div>
+      </div>
+      <div style="margin-top:14px;">
+        <button class="settings-btn green" id="settings-recheck">Re-run checks</button>
+      </div>
+    </div>
+
+    <!-- Danger zone -->
+    <div class="settings-section danger-zone">
+      <div class="settings-section-title danger-title" style="font-weight:600;">&#9888; Danger zone</div>
+      <div class="settings-section-sub">Deleting an assignment removes it from the app and moves its folder to <code style="font-family:DM Mono,monospace;font-size:11px;background:var(--bg-secondary);padding:2px 6px;border-radius:4px;">C:\RODL\Archive\Deleted\</code> — recoverable from there if needed.</div>
+      <div class="delete-list" id="s-delete-list"></div>
+    </div>
+  </div>
+
+  <!-- ══════════ CONFIRM DELETE MODAL ══════════ -->
+  <div class="confirm-overlay" id="confirm-overlay">
+    <div class="confirm-box">
+      <div class="confirm-title">Delete assignment?</div>
+      <div class="confirm-body" id="confirm-body">This will remove the assignment from the app and move its folder to the archive. This action cannot be undone from within the app.</div>
+      <label class="confirm-input-label">Type the client name to confirm <span class="req">*</span></label>
+      <input class="confirm-input" id="confirm-input" type="text" placeholder="Type client name exactly..." autocomplete="off" />
+      <div id="confirm-hint" style="font-size:11px;margin-top:6px;min-height:16px;transition:color .15s;"></div>
+      <div class="confirm-actions">
+        <button class="btn-cancel" id="confirm-cancel">Cancel</button>
+        <button class="settings-btn red" id="confirm-delete" disabled>Delete &amp; archive</button>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- ══════════ COMPLETE CONFIRM MODAL ══════════ -->
+  <div class="mini-modal" id="complete-modal">
+    <div class="mini-box" style="border-color:rgba(74,222,128,.25);">
+      <div class="mini-title" style="color:var(--green);font-family:'DM Sans',sans-serif;font-size:15px;font-weight:600;margin-bottom:8px;">Mark as completed?</div>
+      <div style="font-size:13px;color:var(--text-secondary);line-height:1.6;margin-bottom:20px;" id="complete-modal-body">
+        This will move the assignment to Completed. It will be hidden from the active view but accessible via the Completed filter.
+      </div>
+      <div class="modal-actions">
+        <button class="btn-cancel" id="complete-cancel">Cancel</button>
+        <button class="btn-create" id="complete-confirm" style="border-color:var(--green);color:var(--green);background:var(--green-dim);">Yes, mark completed</button>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- ══════════ SIGN REPORT PICKER ══════════ -->
+  <div class="mini-modal" id="sign-modal">
+    <div class="mini-box">
+      <div class="mini-title" style="margin-bottom:12px;">Sign report — choose file</div>
+      <div id="sign-file-list" style="margin-bottom:16px;"></div>
+      <div class="modal-actions">
+        <button class="btn-cancel" id="sign-cancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════ BILLING MINI MODAL ══════════ -->
+  <div class="mini-modal" id="billing-modal">
+    <div class="mini-box">
+      <div class="mini-title" id="b-modal-title">Add billing entry</div>
+      <div class="field-row">
+        <div>
+          <label class="flabel">Invoice number</label>
+          <input class="finput" id="b-invoice" type="text" placeholder="e.g. P-19924" autocomplete="off" />
+        </div>
+        <div>
+          <label class="flabel">Date raised</label>
+          <input class="finput" id="b-date" type="date" />
+        </div>
+      </div>
+      <div class="field-row">
+        <div>
+          <label class="flabel">Amount</label>
+          <div class="fee-wrap">
+            <div class="fee-currency" id="b-fee-symbol">€</div>
+            <input class="finput fee-input" id="b-amount" type="number" placeholder="0" />
+            <select class="fee-select" id="b-currency"><option value="EUR">EUR</option><option value="INR">INR</option></select>
+          </div>
+        </div>
+        <div>
+          <label class="flabel">Status</label>
+          <select class="fselect" id="b-status">
+            <option value="Raised">Raised</option>
+            <option value="Received">Received</option>
+          </select>
+        </div>
+      </div>
+      <div class="field-row">
+        <div>
+          <label class="flabel">Date received</label>
+          <input class="finput" id="b-received" type="date" />
+        </div>
+        <div>
+          <label class="flabel">Notes</label>
+          <input class="finput" id="b-notes" type="text" placeholder="Optional" autocomplete="off" />
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-cancel" id="b-cancel">Cancel</button>
+        <button class="btn-create" id="b-save">Save entry</button>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- ══════════ CLIENT PROFILE PANEL ══════════ -->
+  <div class="cpanel-overlay" id="cpanel-overlay"></div>
+  <div class="cpanel" id="cpanel">
+    <div class="cpanel-header">
+      <div>
+        <div class="cpanel-title" id="cpanel-title">Client Profile</div>
+        <div class="cpanel-sub" id="cpanel-sub"></div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <button id="cpanel-header-edit" style="font-size:11px;font-weight:500;padding:4px 11px;border:0.5px solid rgba(74,222,128,.35);border-radius:var(--radius-md);background:var(--green-dim);color:var(--green);cursor:pointer;font-family:'DM Sans',sans-serif;">&#9998; Edit</button>
+        <button class="cpanel-close" id="cpanel-close">&#x2715;</button>
+      </div>
+    </div>
+    <div class="cpanel-body" id="cpanel-body"></div>
+  </div>
+
+
+  <!-- ══════════ STARTUP CHECK SCREEN ══════════ -->
+  <div id="startup-screen" style="display:flex;position:fixed;inset:0;background:var(--bg-tertiary);z-index:9999;align-items:center;justify-content:center;">
+    <div style="width:480px;background:var(--bg-card);border:0.5px solid var(--border-mid);border-radius:var(--radius-lg);padding:36px;box-shadow:0 8px 40px rgba(0,0,0,.6);">
+      <div style="margin-bottom:28px;">
+        <span style="font-family:'Playfair Display',serif;font-size:24px;font-weight:700;color:var(--green);letter-spacing:.07em;">RODL</span>
+        <span style="font-size:11px;color:var(--text-tertiary);letter-spacing:.18em;text-transform:uppercase;margin-left:12px;">Valuation Practice</span>
+        <div style="font-size:13px;color:var(--text-tertiary);margin-top:8px;">System health check</div>
+      </div>
+
+      <div id="check-list" style="margin-bottom:28px;display:flex;flex-direction:column;gap:12px;"></div>
+
+      <div id="startup-status" style="font-size:12px;color:var(--text-tertiary);margin-bottom:20px;"></div>
+
+      <div style="display:flex;gap:10px;">
+        <button id="startup-retry" class="new-btn" style="display:none;">Retry checks</button>
+        <button id="startup-proceed" class="new-btn" style="display:none;">Open RODL →</button>
+        <a id="startup-python" href="https://python.org/downloads" target="_blank" class="settings-btn" style="display:none;text-decoration:none;">Download Python</a>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- body -->
+  <div class="home-page" id="home-page">
+  <div class="body">
+    <div class="sec-label" style="margin-bottom:10px;margin-top:4px;">Overview</div>
+    <div class="metrics">
+      <div class="mcard"><div class="mlabel">Bid submitted</div><div class="mvalue"><span class="mac" style="background:#fbbf24;"></span><span id="m-bid">0</span></div><div class="msub">awaiting confirmation</div></div>
+      <div class="mcard"><div class="mlabel">Data pending</div><div class="mvalue"><span class="mac" style="background:#5b9fd4;"></span><span id="m-data">0</span></div><div class="msub">IRL with client</div></div>
+      <div class="mcard"><div class="mlabel">Working pending</div><div class="mvalue"><span class="mac" style="background:#9089d4;"></span><span id="m-working">0</span></div><div class="msub">DCF yet to start</div></div>
+      <div class="mcard"><div class="mlabel">Report / signing</div><div class="mvalue"><span class="mac" style="background:#3db88a;"></span><span id="m-reportsign">0</span></div><div class="msub">in final stages</div></div>
+      <div class="mcard"><div class="mlabel">At hold</div><div class="mvalue"><span class="mac" style="background:#5a5956;"></span><span id="m-hold">0</span></div><div class="msub">paused</div></div>
+    </div>
+
+    <div class="main-grid">
+      <div>
+        <div class="panel">
+          <div class="panel-header">
+            <span class="panel-title" id="count-label">0 assignments</span>
+            <span style="font-size:11px;color:var(--text-tertiary);" id="active-filters-label"></span>
+          </div>
+          <div class="col-head" id="col-head">
+            <span></span>
+            <div class="fh" id="fh-client">
+              <span class="fh-label">Client</span><span class="fh-icon">↕</span>
+              <div class="fh-menu" id="fhm-client">
+                <div class="fhm-item" data-action="sort-asc" data-col="clientName">↑ Sort A → Z</div>
+                <div class="fhm-item" data-action="sort-desc" data-col="clientName">↓ Sort Z → A</div>
+              </div>
+            </div>
+            <div class="fh" id="fh-tx">
+              <span class="fh-label">Transaction</span><span class="fh-icon">▾</span>
+              <div class="fh-menu" id="fhm-tx">
+                <div class="fhm-item fhm-filter active" data-filter="tx" data-val="">All transactions</div>
+                <div class="fhm-item fhm-filter" data-filter="tx" data-val="Primary Infusion">Primary Infusion</div>
+                <div class="fhm-item fhm-filter" data-filter="tx" data-val="Share Transfer">Share Transfer</div>
+                <div class="fhm-item fhm-filter" data-filter="tx" data-val="ECB Conversion">ECB Conversion</div>
+                <div class="fhm-item fhm-filter" data-filter="tx" data-val="Fair Valuation">Fair Valuation</div>
+                <div class="fhm-item fhm-filter" data-filter="tx" data-val="PPA">PPA</div>
+                <div class="fhm-item fhm-filter" data-filter="tx" data-val="Merger / Demerger">Merger / Demerger</div>
+                <div class="fhm-item fhm-filter" data-filter="tx" data-val="Target Search">Target Search</div>
+                <div class="fhm-item fhm-filter" data-filter="tx" data-val="Ratio Analysis">Ratio Analysis</div>
+              </div>
+            </div>
+            <div class="fh" id="fh-reports">
+              <span class="fh-label">Reports</span><span class="fh-icon">▾</span>
+              <div class="fh-menu" id="fhm-reports">
+                <div class="fhm-item fhm-filter active" data-filter="report" data-val="">All types</div>
+                <div class="fhm-item fhm-filter" data-filter="report" data-val="CA">CA</div>
+                <div class="fhm-item fhm-filter" data-filter="report" data-val="RV">RV</div>
+                <div class="fhm-item fhm-filter" data-filter="report" data-val="Internal">Internal</div>
+                <div class="fhm-item fhm-filter" data-filter="report" data-val="Not issued">Not issued</div>
+              </div>
+            </div>
+            <div class="fh" id="fh-fee">
+              <span class="fh-label">Fee ₹</span><span class="fh-icon">↕</span>
+              <div class="fh-menu" id="fhm-fee">
+                <div class="fhm-item" data-action="sort-asc" data-col="feeINR">↑ Low to high</div>
+                <div class="fhm-item" data-action="sort-desc" data-col="feeINR">↓ High to low</div>
+              </div>
+            </div>
+            <div class="fh" id="fh-stage">
+              <span class="fh-label">Stage</span><span class="fh-icon">▾</span>
+              <div class="fh-menu" id="fhm-stage">
+                <div class="fhm-item fhm-filter active" data-filter="stage" data-val="all">All active</div>
+                <div class="fhm-item fhm-filter" data-filter="stage" data-val="bid">Bid submitted</div>
+                <div class="fhm-item fhm-filter" data-filter="stage" data-val="data">Data pending</div>
+                <div class="fhm-item fhm-filter" data-filter="stage" data-val="working">Working pending</div>
+                <div class="fhm-item fhm-filter" data-filter="stage" data-val="report">Report pending</div>
+                <div class="fhm-item fhm-filter" data-filter="stage" data-val="signing">Signing pending</div>
+                <div class="fhm-item fhm-filter" data-filter="stage" data-val="hold">At hold</div>
+                <div class="fhm-item fhm-filter" data-filter="stage" data-val="completed" style="color:#4ade80;">Completed</div>
+              </div>
+            </div>
+          </div>
+          <div id="assignment-list"></div>
+        </div>
+      </div>
+
+      <div class="sidebar">
+        <div class="scard">
+          <div class="stitle">Pipeline</div>
+          <div class="pipe-row"><span class="pipe-stage">Bid submitted</span><div class="pipe-right"><div class="pipe-bar-w"><div class="pipe-bar" id="pipe-bar-bid" style="width:0%;background:#fbbf24;"></div></div><span class="pipe-n" id="pipe-n-bid">0</span></div></div>
+          <div class="pipe-row"><span class="pipe-stage">Data pending</span><div class="pipe-right"><div class="pipe-bar-w"><div class="pipe-bar" id="pipe-bar-data" style="width:0%;background:#5b9fd4;"></div></div><span class="pipe-n" id="pipe-n-data">0</span></div></div>
+          <div class="pipe-row"><span class="pipe-stage">Working pending</span><div class="pipe-right"><div class="pipe-bar-w"><div class="pipe-bar" id="pipe-bar-working" style="width:0%;background:#9089d4;"></div></div><span class="pipe-n" id="pipe-n-working">0</span></div></div>
+          <div class="pipe-row"><span class="pipe-stage">Report pending</span><div class="pipe-right"><div class="pipe-bar-w"><div class="pipe-bar" id="pipe-bar-report" style="width:0%;background:#3db88a;"></div></div><span class="pipe-n" id="pipe-n-report">0</span></div></div>
+          <div class="pipe-row"><span class="pipe-stage">Signing pending</span><div class="pipe-right"><div class="pipe-bar-w"><div class="pipe-bar" id="pipe-bar-signing" style="width:0%;background:#7db83a;"></div></div><span class="pipe-n" id="pipe-n-signing">0</span></div></div>
+          <div class="pipe-row"><span class="pipe-stage">At hold</span><div class="pipe-right"><div class="pipe-bar-w"><div class="pipe-bar" id="pipe-bar-hold" style="width:0%;background:#5a5956;"></div></div><span class="pipe-n" id="pipe-n-hold">0</span></div></div>
+        </div>
+
+        <div class="scard">
+          <div class="stitle">Coming soon</div>
+          <div class="cs-row"><span class="cs-text">Billing dashboard</span></div>
+          <div class="cs-row"><span class="cs-text">Executed reports &amp; filters</span></div>
+          <div class="cs-row"><span class="cs-text">Archive — completed &amp; cancelled</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+  const SERVER  = 'http://127.0.0.1:5000';
+  const TOKEN   = 'rodl-local-2026-secure';
+  const HEADERS = {'Content-Type':'application/json','X-RODL-Token':TOKEN};
+  const WORKING_DIR = 'C:\\RODL\\Assignments';
+  let EUR_TO_INR = parseFloat(localStorage.getItem('eur_to_inr')||'95');
+
+  // ── Template map ──────────────────────────────────────────────
+  const TEMPLATE_MAP = {
+    'CA|Primary Infusion|DCF':  'Report_CA_FundInfusion_DCF.docx',
+    'CA|ECB Conversion|DCF':    'Report_CA_FundInfusion_DCF.docx',
+    'CA|Share Transfer|DCF':    'Report_CA_ShareTransfer_DCF.docx',
+    'CA|Share Transfer|11UA':   'Report_CA_11UA.docx',
+    'CA|Primary Infusion|11UA': 'Report_CA_11UA.docx',
+    'CA|ECB Conversion|11UA':   'Report_CA_11UA.docx',
+    'CA|Share Transfer|NAV':    'Report_CA_NAV.docx',
+    'CA|Primary Infusion|NAV':  'Report_CA_NAV.docx',
+  };
+  function getTemplate(issuedBy,tx,subMethod){ return TEMPLATE_MAP[`${issuedBy}|${tx}|${subMethod}`]||null; }
+
+  const DEFAULT_REPORTS = {
+    'Primary Infusion': [{issuedBy:'CA',issuedUnder:'FEMA',method:'Income',subMethod:'DCF'}],
+    'Share Transfer':   [{issuedBy:'CA',issuedUnder:'Transfer Pricing',method:'Income',subMethod:'DCF'},{issuedBy:'CA',issuedUnder:'FEMA',method:'Income',subMethod:'DCF'}],
+    'ECB Conversion':   [{issuedBy:'CA',issuedUnder:'FEMA',method:'Income',subMethod:'DCF'}],
+    'Fair Valuation':   [{issuedBy:'Not issued',issuedUnder:'NA',method:'Income',subMethod:'DCF'}],
+    'PPA':              [{issuedBy:'Internal',issuedUnder:'IndAS',method:'Income',subMethod:'MPEEM'}],
+    'Merger / Demerger':[{issuedBy:'RV',issuedUnder:'Companies Act',method:'Income',subMethod:'DCF'}],
+    'Target Search':    [{issuedBy:'Internal',issuedUnder:'NA',method:'Multiple',subMethod:'CCM'}],
+    'Ratio Analysis':   [{issuedBy:'Internal',issuedUnder:'NA',method:'Income',subMethod:'DCF'}],
+  };
+
+  const SUB_METHODS = { Income:['DCF','MPEEM'], Cost:['11UA','NAV'], Multiple:['CCM','MPEEM'] };
+  const SIGNATORIES = ['Ankur','Hemant','Deepak','Outside'];
+
+  // ── Stage config ──────────────────────────────────────────────
+  const STAGES = [
+    {key:'bid',       label:'Bid submitted',   cls:'p-bid'},
+    {key:'data',      label:'Data pending',    cls:'p-data'},
+    {key:'working',   label:'Working pending', cls:'p-working'},
+    {key:'report',    label:'Report pending',  cls:'p-report'},
+    {key:'signing',   label:'Signing pending', cls:'p-signing'},
+    {key:'hold',      label:'At hold',         cls:'p-hold'},
+    {key:'completed', label:'Completed',       cls:'p-completed'},
+    {key:'cancelled', label:'Cancelled',       cls:'p-hold'},
+  ];
+  const stageMap = Object.fromEntries(STAGES.map(s=>[s.key,s]));
+  const stageColors = {bid:'#fbbf24',data:'#5b9fd4',working:'#9089d4',report:'#3db88a',signing:'#7db83a',hold:'#7a7870',completed:'#4ade80',cancelled:'#7a7870'};
+
+  // ── Data ──────────────────────────────────────────────────────
+  let analysts    = JSON.parse(localStorage.getItem('rodl_analysts')||'[]');
+  if (!analysts.length) { analysts=['Sayali','Itesh','Anand C.','Soumitra','Ritesh','Richa','Dipali','Shruti S.','Archana','Anisha','Vishal Vig','Kush','Deepak','Sahana','Simone']; localStorage.setItem('rodl_analysts',JSON.stringify(analysts)); }
+  let clients     = JSON.parse(localStorage.getItem('rodl_clients')    ||'[]');
+  let assignments = JSON.parse(localStorage.getItem('rodl_assignments')||'[]');
+  let activity    = JSON.parse(localStorage.getItem('rodl_activity')   ||'[]');
+
+  function save(){ localStorage.setItem('rodl_clients',JSON.stringify(clients)); localStorage.setItem('rodl_assignments',JSON.stringify(assignments)); localStorage.setItem('rodl_activity',JSON.stringify(activity)); }
+
+  // ── Server ────────────────────────────────────────────────────
+  async function callServer(ep,body){ try{ const r=await fetch(`${SERVER}${ep}`,{method:'POST',headers:HEADERS,body:JSON.stringify(body)}); return await r.json(); }catch{ return {success:false,error:'Server not reachable'}; } }
+  async function checkServer(){ const dot=document.getElementById('status-dot'),txt=document.getElementById('status-text'); try{ const r=await fetch(`${SERVER}/ping`),d=await r.json(); if(d.success){dot.className='status-dot online';txt.textContent='Server online';serverOnline=true;}else throw 0; }catch{dot.className='status-dot offline';txt.textContent='Server offline';serverOnline=false;} }
+
+  // ── Toast ─────────────────────────────────────────────────────
+  let toastTimer;
+  function showToast(msg,type='ok'){ const t=document.getElementById('toast'); t.textContent=msg; t.className=`toast ${type} show`; clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.classList.remove('show'),3200); }
+  async function openFile(path,label){ showToast(`Opening ${label}...`,'info'); const r=await callServer('/open-file',{path}); r.success?showToast(`${label} opened`,'ok'):showToast(`Could not open: ${r.error}`,'err'); }
+
+  async function openFileInFolder(folder, prefix, label) {
+    showToast(`Opening ${label}...`, 'info');
+    const r = await callServer('/open-file-in-folder', { folder, prefix });
+    r.success ? showToast(`${label} opened`, 'ok') : showToast(`Could not open: ${r.error}`, 'err');
+  }
+
+  // ── Helpers ───────────────────────────────────────────────────
+  function fmtFee(amount,currency){ if(!amount||!parseFloat(amount)) return '—'; const n=parseFloat(amount); return currency==='EUR'?'€ '+n.toLocaleString('en-IN'):'₹ '+n.toLocaleString('en-IN'); }
+  function fmtINR(amount,currency){
+    if(!amount||!parseFloat(amount)) return '—';
+    const n=parseFloat(amount);
+    const inr = currency==='EUR' ? Math.round(n*EUR_TO_INR) : Math.round(n);
+    return '₹ '+inr.toLocaleString('en-IN');
+  }
+  function fmtConverted(amount,currency){ if(!amount||!parseFloat(amount)) return ''; const n=parseFloat(amount); return currency==='EUR'?`≈ ₹ ${Math.round(n*EUR_TO_INR).toLocaleString('en-IN')}`:`≈ € ${(n/EUR_TO_INR).toFixed(0)}`; }
+  function sanitize(s){ return (s||'').replace(/[^a-zA-Z0-9 ]/g,'').trim().replace(/\s+/g,'_'); }
+  function makeFolderName(tx,dateStr){
+    const iso = toInputDate(dateStr) || dateStr;
+    const d   = new Date(iso + 'T00:00:00');
+    if (isNaN(d)) return sanitize(tx)+'_NoDate';
+    const mmm  = d.toLocaleString('en-IN',{month:'short'});
+    const yyyy = d.getFullYear();
+    return sanitize(tx)+'_'+mmm+yyyy;
+  }
+  function logActivity(text,stage){ const now=new Date(),time=now.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:true}),date=now.toLocaleDateString('en-IN',{day:'numeric',month:'short'}); activity.unshift({text,stage,time:`${date}, ${time}`}); if(activity.length>30)activity=activity.slice(0,30); }
+  function nowStr(){ const n=new Date(); return n.toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}); }
+
+  // ── Metrics ───────────────────────────────────────────────────
+  function updateMetrics(){ const counts={bid:0,data:0,working:0,report:0,signing:0,hold:0}; assignments.forEach(a=>{if(counts[a.stage]!==undefined)counts[a.stage]++;}); document.getElementById('m-bid').textContent=counts.bid; document.getElementById('m-data').textContent=counts.data; document.getElementById('m-working').textContent=counts.working; document.getElementById('m-reportsign').textContent=counts.report+counts.signing; document.getElementById('m-hold').textContent=counts.hold; const total=assignments.length; Object.keys(counts).forEach(s=>{ const pct=total>0?Math.round((counts[s]/total)*100):0; const bar=document.getElementById(`pipe-bar-${s}`),n=document.getElementById(`pipe-n-${s}`); if(bar)bar.style.width=pct+'%'; if(n)n.textContent=counts[s]; }); }
+
+  function renderActivity(){ const el=document.getElementById('activity-list'); if(!el) return; if(!activity.length){el.innerHTML='<div style="padding:16px 0;font-size:12px;color:var(--text-tertiary);text-align:center;">No activity yet.</div>';return;} el.innerHTML=activity.slice(0,6).map(a=>`<div class="act-item"><div class="act-dot" style="background:${stageColors[a.stage]||'#7a7875'};"></div><div><div class="act-text">${a.text}</div><div class="act-time">${a.time}</div></div></div>`).join(''); }
+
+  // ── Render assignments ────────────────────────────────────────
+  // ── Filter / sort state ──────────────────────────────────────────
+  let activeFilter='all', openId=null, serverOnline=false;
+  let sortCol='', sortDir=1;
+  let filterTx='', filterReport='';
+
+  function applySortAndFilter(list) {
+    let out = list;
+    if (filterTx)     out = out.filter(a=>a.transaction===filterTx);
+    if (filterReport) out = out.filter(a=>(a.reports||[]).some(r=>r.issuedBy===filterReport));
+    if (sortCol) {
+      out = [...out].sort((a,b)=>{
+        if (sortCol==='feeINR') {
+          const av = a.feeCurrency==='EUR'?parseFloat(a.feeAmount||0)*EUR_TO_INR:parseFloat(a.feeAmount||0);
+          const bv = b.feeCurrency==='EUR'?parseFloat(b.feeAmount||0)*EUR_TO_INR:parseFloat(b.feeAmount||0);
+          return (av-bv)*sortDir;
+        }
+        const av = (sortCol==='clientName'?a.clientName:a[sortCol])||'';
+        const bv = (sortCol==='clientName'?b.clientName:b[sortCol])||'';
+        return av.localeCompare(bv)*sortDir;
+      });
+    }
+    return out;
+  }
+
+  function updateFilterHeaders() {
+    // client/fee — sorted indicator
+    document.getElementById('fh-client').classList.toggle('sorted', sortCol==='clientName');
+    document.getElementById('fh-fee').classList.toggle('sorted', sortCol==='feeINR');
+    // tx filter
+    document.getElementById('fh-tx').classList.toggle('filtered', !!filterTx);
+    document.getElementById('fhm-tx').querySelectorAll('.fhm-filter').forEach(i=>i.classList.toggle('active', i.dataset.val===filterTx));
+    // report filter
+    document.getElementById('fh-reports').classList.toggle('filtered', !!filterReport);
+    document.getElementById('fhm-reports').querySelectorAll('.fhm-filter').forEach(i=>i.classList.toggle('active', i.dataset.val===filterReport));
+    // stage filter
+    document.getElementById('fh-stage').classList.toggle('filtered', activeFilter!=='all');
+    document.getElementById('fhm-stage').querySelectorAll('.fhm-filter').forEach(i=>i.classList.toggle('active', i.dataset.val===activeFilter));
+    // summary label
+    const parts=[];
+    if(filterTx) parts.push(filterTx);
+    if(filterReport) parts.push(filterReport);
+    if(activeFilter!=='all') parts.push(stageMap[activeFilter]?.label||activeFilter);
+    if(sortCol) parts.push(`sorted by ${sortCol==='feeINR'?'fee':sortCol==='clientName'?'client':sortCol}`);
+    document.getElementById('active-filters-label').textContent = parts.length ? 'Filtered: '+parts.join(' · ') : '';
+  }
+
+  // ── Filter header click handler ───────────────────────────────────
+  document.getElementById('col-head').addEventListener('click', e=>{
+    const item = e.target.closest('.fhm-item');
+    const fh   = e.target.closest('.fh');
+
+    if (item) {
+      e.stopPropagation();
+      // sort action
+      if (item.dataset.action) {
+        const col = item.dataset.col;
+        sortCol = col;
+        sortDir = item.dataset.action==='sort-asc' ? 1 : -1;
+        // close menu
+        item.closest('.fh-menu').classList.remove('open');
+        updateFilterHeaders();
+        render();
+        return;
+      }
+      // filter action
+      if (item.dataset.filter) {
+        const f = item.dataset.filter, v = item.dataset.val;
+        if (f==='tx')     filterTx     = v;
+        if (f==='report') filterReport = v;
+        if (f==='stage')  activeFilter = v||'all';
+        item.closest('.fh-menu').classList.remove('open');
+        updateFilterHeaders();
+        render();
+        return;
+      }
+    }
+
+    // toggle menu open
+    if (fh) {
+      e.stopPropagation();
+      const menu = fh.querySelector('.fh-menu');
+      const isOpen = menu.classList.contains('open');
+      document.querySelectorAll('.fh-menu.open').forEach(m=>m.classList.remove('open'));
+      if (!isOpen) {
+        const rect = fh.getBoundingClientRect();
+        menu.style.top  = (rect.bottom + 4) + 'px';
+        menu.style.left = rect.left + 'px';
+        menu.classList.add('open');
+      }
+    }
+  });
+
+  // close menus on outside click
+  document.addEventListener('click', ()=>{ document.querySelectorAll('.fh-menu.open').forEach(m=>m.classList.remove('open')); });
+
+  function render(){
+    const list=document.getElementById('assignment-list');
+    const active = activeFilter==='all'
+      ? assignments.filter(a=>a.stage!=='completed'&&a.stage!=='cancelled'&&a.stage!=='deleted')
+      : activeFilter==='completed'
+        ? assignments.filter(a=>a.stage==='completed')
+        : assignments.filter(a=>a.stage===activeFilter&&a.stage!=='deleted');
+    const filtered = applySortAndFilter(active);
+    document.getElementById('count-label').textContent=filtered.length+' assignment'+(filtered.length!==1?'s':'');
+    updateFilterHeaders();
+    list.innerHTML='';
+
+    if(!filtered.length){ list.innerHTML=`<div style="padding:48px 20px;text-align:center;"><div style="font-size:13px;color:var(--text-tertiary);margin-bottom:8px;">No assignments here yet.</div><div style="font-size:12px;color:var(--text-tertiary);opacity:.6;">Click <strong style="color:var(--green);">+ New Assignment</strong> to get started.</div></div>`; return; }
+
+    filtered.forEach(a=>{
+      const sc=stageMap[a.stage]||stageMap.bid;
+      const isOpen=openId===a.id;
+      const hasRV=a.reports&&a.reports.some(r=>r.issuedBy==='RV');
+      const wrap=document.createElement('div'); wrap.className='arow-wrap';
+
+      // ── Row ──
+      const row=document.createElement('div'); row.className='arow';
+      // build report tags
+      const rtagHtml = (a.reports||[]).map(r=>{
+        const cls = r.issuedBy==='CA'?'rtag-ca':r.issuedBy==='RV'?'rtag-rv':r.issuedBy==='Internal'?'rtag-int':'rtag-none';
+        const parts = [r.issuedBy, r.issuedUnder, r.subMethod].filter(Boolean);
+        return `<span class="rtag ${cls}">${parts.join(' · ')}</span>`;
+      }).join('');
+      row.innerHTML=`
+        <div class="chevron${isOpen?' open':''}">&#9654;</div>
+        <div style="overflow:hidden;"><div class="cname"><span class="client-name-link" data-id="${a.clientId}" style="cursor:pointer;border-bottom:0.5px solid rgba(74,222,128,.3);" title="View client profile">${a.clientName}</span>${hasRV?' <span style="color:#fbbf24;font-size:9px;margin-left:4px;">RV</span>':''}</div></div>
+        <div class="ameta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${a.transaction}</div>
+        <div class="report-line">${rtagHtml||'<span style="font-size:10px;color:var(--text-tertiary);">—</span>'}</div>
+        <div class="ameta" style="color:var(--text-primary);font-weight:500;">${fmtINR(a.feeAmount,a.feeCurrency)}</div>
+        <div class="pill-wrap" id="pill-wrap-${a.id}"></div>`;
+      row.addEventListener('click',e=>{ if(e.target.closest('.pill-wrap'))return; openId=isOpen?null:a.id; render(); });
+
+      // pill dropdown
+      const pillWrap=row.querySelector(`#pill-wrap-${a.id}`);
+      const pill=document.createElement('span');
+      pill.className=`pill ${sc.cls}`; pill.textContent=sc.label;
+      const menu=document.createElement('div'); menu.className='pill-menu';
+      STAGES.filter(s=>s.key!==a.stage).forEach(s=>{ const item=document.createElement('div'); item.className='pill-menu-item'; item.textContent=s.label; item.addEventListener('click',e=>{ e.stopPropagation(); menu.classList.remove('open'); changeStage(a.id,s.key); }); menu.appendChild(item); });
+      pill.addEventListener('click',e=>{ e.stopPropagation(); document.querySelectorAll('.pill-menu.open').forEach(m=>{ if(m!==menu)m.classList.remove('open'); }); menu.classList.toggle('open'); });
+      pillWrap.appendChild(pill); pillWrap.appendChild(menu);
+
+      // ── Expanded ──
+      const exp=document.createElement('div'); exp.className='expand-row'+(isOpen?' open':'');
+
+      // reports section
+      const repHtml=(a.reports||[]).map(r=>`<div class="exp-report-row"><span class="report-tag${r.issuedBy==='RV'?' rv':''}">${r.issuedBy}</span><span class="report-tag">${r.issuedUnder}</span><span class="report-tag">${r.method} → ${r.subMethod}</span>${r.signedBy?`<span class="report-tag">Signed: ${r.signedBy}</span>`:''}${r.issuedBy==='RV'?'<span class="rv-flag">&#9888; External</span>':''}</div>`).join('');
+
+      exp.innerHTML=`
+        <div class="exp-section" style="padding-bottom:2px;">
+          <div class="exp-files" id="exp-files-${a.id}"></div>
+        </div>
+        <hr class="exp-divider"/>
+        <div class="exp-section">
+          <div class="exp-section-title" style="display:flex;align-items:center;justify-content:space-between;">
+            Billing
+            <button class="add-billing-btn" data-id="${a.id}" style="margin-top:0;">+ Add entry</button>
+          </div>
+          <div id="billing-rows-${a.id}"></div>
+        </div>`;
+
+      // file buttons — check server for actual files
+      const filesDiv = exp.querySelector(`#exp-files-${a.id}`);
+      filesDiv.innerHTML = '<span style="font-size:11px;color:var(--text-tertiary);">Checking files...</span>';
+      renderFileButtons(a, filesDiv);
+
+      // billing rows
+      renderBillingRows(a, exp.querySelector(`#billing-rows-${a.id}`));
+
+      exp.querySelector('.add-billing-btn').addEventListener('click',e=>{ e.stopPropagation(); openBillingModal(a.id); });
+
+      wrap.append(row,exp);
+      list.appendChild(wrap);
+    });
+
+    // close pill menus on outside click
+    document.addEventListener('click',()=>{ document.querySelectorAll('.pill-menu.open').forEach(m=>m.classList.remove('open')); },{once:true});
+  }
+
+  function makeFileBtn(icon,label,path){
+    const b=document.createElement('button'); b.className='file-btn'+(path?'':' disabled'); b.innerHTML=`<span>${icon}</span> ${label}`;
+    if(path) b.addEventListener('click',e=>{ e.stopPropagation(); openFile(path,label); });
+    return b;
+  }
+
+  async function renderFileButtons(a, filesDiv) {
+    filesDiv.innerHTML = '<span style="font-size:11px;color:var(--text-tertiary);">Checking files…</span>';
+    const sep = '\\';
+    const fname = p => (p||'').split('\\').join('/').split('/').pop();
+
+    let existingFiles = null;
+    if (serverOnline && a.folderPath) {
+      try {
+        const res = await callServer('/list-files', { assignment_folder: a.folderPath });
+        if (res.success) existingFiles = res.files;
+      } catch {}
+    }
+
+    // Helper — make a file pill
+    function makePill(label, path, cls='', onDelete=null) {
+      const pill = document.createElement('div');
+      pill.className = 'file-pill ' + cls;
+      pill.title = fname(path||'');
+      const nameEl = document.createElement('span');
+      nameEl.className = 'pill-name';
+      nameEl.textContent = label;
+      pill.appendChild(nameEl);
+      if (onDelete) {
+        const del = document.createElement('button');
+        del.className = 'pill-del';
+        del.innerHTML = '✕';
+        del.title = 'Delete';
+        del.addEventListener('click', e => { e.stopPropagation(); onDelete(); });
+        pill.appendChild(del);
+      }
+      if (path) pill.addEventListener('click', e => { e.stopPropagation(); openFile(path, fname(path)); });
+      return pill;
+    }
+
+    // Helper — make action button
+    function makeAction(label, cls, onClick) {
+      const btn = document.createElement('button');
+      btn.className = 'file-btn ' + cls;
+      btn.innerHTML = label;
+      btn.addEventListener('click', e => { e.stopPropagation(); onClick(); });
+      return btn;
+    }
+
+    // Build 4 columns
+    const cols = [
+      { id:'irl',     header:'IRL' },
+      { id:'working', header:'Working' },
+      { id:'report',  header:'Report' },
+      { id:'signed',  header:'Signed' },
+    ];
+
+    filesDiv.innerHTML = '';
+    const colEls = {};
+    cols.forEach(c => {
+      const col = document.createElement('div');
+      col.className = 'exp-col';
+      const hdr = document.createElement('div');
+      hdr.className = 'exp-col-header';
+      hdr.textContent = c.header;
+      const actions = document.createElement('div');
+      actions.className = 'exp-col-actions';
+      const files = document.createElement('div');
+      files.className = 'exp-col-files';
+      col.appendChild(hdr);
+      col.appendChild(actions);
+      col.appendChild(files);
+      colEls[c.id] = { col, actions, files };
+      filesDiv.appendChild(col);
+    });
+
+    // ── IRL COLUMN ────────────────────────────────────────────
+    const irlAct = colEls.irl.actions;
+    const irlFiles = colEls.irl.files;
+
+    // Action: Upload IRL
+    irlAct.appendChild(makeAction('<span>📥</span> Upload IRL', 'act-upload', () => triggerIRLUpload(a.id)));
+
+    // File: IRL pill
+    if (existingFiles) {
+      const irlList = existingFiles.irl || [];
+      if (irlList.length) {
+        irlList.forEach(f => irlFiles.appendChild(makePill(fname(f), f, 'found')));
+      } else if (a.paths?.irl) {
+        irlFiles.appendChild(makePill('IRL', a.paths.irl, 'missing'));
+      }
+    } else if (a.paths?.irl) {
+      irlFiles.appendChild(makePill('IRL', a.paths.irl, 'found'));
+    }
+
+    // ── WORKING COLUMN ────────────────────────────────────────
+    const wrkAct = colEls.working.actions;
+    const wrkFiles = colEls.working.files;
+
+    // Action: New version
+    wrkAct.appendChild(makeAction('<span>🔁</span> New version', 'act-version', () => triggerNewDCFVersion(a.id)));
+
+    // Files: DCF + any other working files
+    if (existingFiles) {
+      const dcfList = existingFiles.dcf || [];
+      if (dcfList.length) {
+        dcfList.forEach(f => wrkFiles.appendChild(makePill(fname(f).replace(/\.xlsx?$/i,''), f, 'found')));
+      } else {
+        wrkFiles.appendChild(makePill('No working file', null, 'missing'));
+      }
+    } else if (a.paths?.dcf) {
+      wrkFiles.appendChild(makePill(fname(a.paths.dcf).replace(/\.xlsx?$/i,''), a.paths.dcf, 'found'));
+    }
+
+    // ── REPORT COLUMN ─────────────────────────────────────────
+    const repAct = colEls.report.actions;
+    const repFiles = colEls.report.files;
+
+    // Action: Generate report
+    const hasCAReports = (a.reports||[]).some(r => r.issuedBy === 'CA');
+    if (hasCAReports) {
+      repAct.appendChild(makeAction('<span>📝</span> Generate report', 'act-generate', () => generateReport(a.id)));
+    }
+
+    // Files: report docs
+    if (existingFiles) {
+      const reportList = existingFiles.report || [];
+      if (reportList.length) {
+        reportList.forEach(f => {
+          const name = fname(f);
+          const matchedRep = (a.reports||[]).find(r => r.filePath && fname(r.filePath) === name)
+                          || ((a.reports||[]).filter(r=>r.issuedBy==='CA').length===1
+                              ? (a.reports||[]).find(r=>r.issuedBy==='CA') : null);
+          const iu = matchedRep?.issuedUnder || '';
+          const sm = matchedRep?.subMethod   || '';
+          // Parse from filename as fallback
+          const parts = name.replace(/\.docx?$/i,'').split('_');
+          const regs = ['FEMA','ITA','Companies','Transfer','TP','IndAS'];
+          const meths = ['DCF','NAV','11UA'];
+          const pReg  = iu  || parts.find(p=>regs.some(k=>p.startsWith(k)))  || '';
+          const pMeth = sm  || parts.find(p=>meths.includes(p.toUpperCase())) || '';
+          const label = (pReg && pMeth) ? `${pReg} · ${pMeth}` : (pReg||pMeth||name.replace(/\.docx?$/i,''));
+          repFiles.appendChild(makePill(label, f, 'found', async () => {
+            if (!confirm(`Delete "${name}"?`)) return;
+            const dr = await callServer('/delete-file', { path: f });
+            if (dr.success) { showToast(`${name} deleted`, 'ok'); renderFileButtons(a, filesDiv); render(); }
+            else showToast(`Delete failed: ${dr.error}`, 'err');
+          }));
+        });
+      } else {
+        const ph = document.createElement('div');
+        ph.style.cssText = 'font-size:11px;color:var(--text-tertiary);padding:4px 0;';
+        ph.textContent = 'Not generated yet';
+        repFiles.appendChild(ph);
+      }
+    }
+
+    // ── SIGNED COLUMN ─────────────────────────────────────────
+    const sigAct = colEls.signed.actions;
+    const sigFiles = colEls.signed.files;
+
+    // Action: Sign report
+    if (a.folderPath) {
+      sigAct.appendChild(makeAction('<span>✍️</span> Sign report', 'act-sign', () => openSignPicker(a.id)));
+    }
+
+    // Files: signed PDFs
+    if (existingFiles) {
+      const signedList = existingFiles.signed || [];
+      if (signedList.length) {
+        signedList.forEach(f => {
+          const name = fname(f);
+          const parts = name.replace(/\.pdf$/i,'').split('_');
+          const regs = ['FEMA','ITA','Companies','Transfer','TP','IndAS'];
+          const meths = ['DCF','NAV','11UA'];
+          const pReg  = parts.find(p=>regs.some(k=>p.startsWith(k)))  || '';
+          const pMeth = parts.find(p=>meths.includes(p.toUpperCase())) || '';
+          const label = (pReg && pMeth) ? `${pReg} · ${pMeth}` : (pReg||pMeth||name.replace(/\.pdf$/i,''));
+          sigFiles.appendChild(makePill('✓ ' + label, f, 'signed-pill'));
+        });
+      } else {
+        const ph = document.createElement('div');
+        ph.style.cssText = 'font-size:11px;color:var(--text-tertiary);padding:4px 0;';
+        ph.textContent = 'Not signed yet';
+        sigFiles.appendChild(ph);
+      }
+    }
+  }
+
+  
+  // ── New DCF version ──────────────────────────────────────────
+  async function triggerNewDCFVersion(assignId) {
+    const a = assignments.find(x => x.id === assignId);
+    if (!a) return;
+    const confirmed = confirm(
+      'Create a new DCF version?\n\n' +
+      '• Current DCF will be archived with a timestamp\n' +
+      '• A new timestamped copy becomes your active DCF\n' +
+      '• Existing Word reports linked to this DCF will be archived\n\n' +
+      'Useful when client changes assumptions.'
+    );
+    if (!confirmed) return;
+    showToast('Creating new version...', 'info');
+    const res = await callServer('/list-files', { assignment_folder: a.folderPath });
+    const dcfFiles = res.success ? (res.files.dcf || []) : [];
+    if (!dcfFiles.length) { showToast('No DCF file found in 03_Working', 'err'); return; }
+    const currentDCF = dcfFiles[0];
+    // Pass ALL report filePaths — on a new DCF version, all reports become stale
+    const allReportPaths = (a.reports || [])
+      .filter(r => r.filePath)
+      .map(r => r.filePath);
+
+    const vRes = await callServer('/new-dcf-version', {
+      assignment_folder: a.folderPath,
+      current_dcf_path:  currentDCF,
+      report_files:      allReportPaths,
+    });
+    if (vRes.success) {
+      if (!a.paths) a.paths = {};
+      a.paths.dcf = vRes.new_dcf_path;
+
+      // Clear filePath, signedPath, sourceExcel on ALL reports
+      (a.reports || []).forEach(r => {
+        r.filePath    = null;
+        r.signedPath  = null;
+        r.sourceExcel = null;
+      });
+
+      save(); render();
+      const archivedR = (vRes.moved_reports || []).length;
+      const archivedS = (vRes.moved_signed  || []).length;
+      const msg = archivedR || archivedS
+        ? ` — ${archivedR} report${archivedR!==1?'s':''} + ${archivedS} PDF${archivedS!==1?'s':''} archived`
+        : '';
+      showToast(`New version created${msg}`, 'ok');
+    } else {
+      showToast(`Failed: ${vRes.error}`, 'err');
+    }
+  }
+
+  // ── Generate report ──────────────────────────────────────────
+  async function generateReport(assignId) {
+    const a = assignments.find(x => x.id === assignId);
+    if (!a) return;
+    const eligible = (a.reports||[]).filter(r => r.issuedBy === 'CA').map(r => {
+      const tplName = getTemplate(r.issuedBy, a.transaction, r.subMethod);
+      return { ...r, tplName };
+    }).filter(r => r.tplName);
+    if (!eligible.length) { showToast('No matching report template found for this assignment', 'err'); return; }
+    for (const report of eligible) {
+      const sep = '\\';
+      const clientShort = a.clientName.replace(/[^a-zA-Z0-9 ]/g,'').trim().replace(/\s+/g,'_').substring(0,20);
+      const issued_under = (report.issuedUnder||'').replace(/ /g,'_').replace(/\//g,'').substring(0,20);
+      const sub_method   = (report.subMethod||'').replace(/ /g,'_').substring(0,10);
+      const value_date   = (a.valueDate||'').replace(/ /g,'').replace(/,/g,'').substring(0,9);
+      const expectedName = `Report_${issued_under}_${sub_method}_${clientShort}_${value_date}.docx`;
+      const expectedPath = a.folderPath + sep + '04_Reports' + sep + expectedName;
+      const checkRes = await callServer('/check-file-exists', { path: expectedPath });
+      if (checkRes.exists) {
+        const overwrite = confirm(`"${expectedName}" already exists.\n\nOverwrite with latest DCF data?`);
+        if (!overwrite) continue;
+      }
+      showToast('Generating report...', 'info');
+      const res = await callServer('/generate-report', {
+        assignment_folder: a.folderPath,
+        template_name:     report.tplName,
+        report: { issued_by: report.issuedBy, issued_under: report.issuedUnder, method: report.method, sub_method: report.subMethod },
+        assignment: { client_name: a.clientName, value_date: a.valueDate, report_date: a.reportDate || '', project_name: a.projectName, transaction: a.transaction },
+      });
+      if (res.success) {
+        report.filePath    = res.output_path;
+        report.sourceExcel = res.source_excel || '';
+        save(); render();
+        const unfilled = (res.remaining_unfilled || []).filter(p => !p.includes('<'));
+        if (unfilled.length) showToast(`Generated — ${unfilled.length} placeholders empty (data missing in DCF)`, 'info');
+        else showToast(`Report generated: ${res.filename}`, 'ok');
+      } else {
+        showToast(`Report failed: ${res.error}`, 'err');
+      }
+    }
+  }
+
+  // ── Sign report ──────────────────────────────────────────────
+  let signTargetId = null;
+
+  async function openSignPicker(assignId) {
+    const a = assignments.find(x => x.id === assignId);
+    if (!a) return;
+    signTargetId = assignId;
+
+    // Ask server for report files
+    const res = await callServer('/list-files', { assignment_folder: a.folderPath });
+    const reportFiles = res.success ? (res.files.report || []) : [];
+    const docxFiles   = reportFiles.filter(f => f.toLowerCase().endsWith('.docx') || f.toLowerCase().endsWith('.doc'));
+
+    const list = document.getElementById('sign-file-list');
+
+    if (!docxFiles.length) {
+      list.innerHTML = '<div style="font-size:12px;color:var(--text-tertiary);">No Word documents found in 04_Reports. Generate a report first.</div>';
+    } else {
+      list.innerHTML = '';
+      docxFiles.forEach(f => {
+        const fname = f.split('\\').join('/').split('/').pop();
+        const btn = document.createElement('button');
+        btn.className = 'file-btn';
+        btn.style.cssText = 'width:100%;text-align:left;margin-bottom:6px;justify-content:flex-start;';
+        btn.innerHTML = `<span>📄</span> ${fname}`;
+        btn.addEventListener('click', async () => {
+          document.getElementById('sign-modal').classList.remove('open');
+          await signReport(assignId, f, fname);
+        });
+        list.appendChild(btn);
+      });
+    }
+
+    document.getElementById('sign-modal').classList.add('open');
+  }
+
+  async function signReport(assignId, filePath, fname) {
+    showToast('Converting to PDF...', 'info');
+    const a = assignments.find(x => x.id === assignId);
+    if (!a) return;
+
+    const res = await callServer('/sign-report', {
+      assignment_folder: a.folderPath,
+      file_path:         filePath,
+    });
+
+    if (res.success) {
+      // Store signed PDF path on the matched report
+      const matchedRep = (a.reports||[]).find(r =>
+        r.filePath && r.filePath.split('\\').join('/').split('/').pop() === fname
+      );
+      if (matchedRep) matchedRep.signedPath = res.output_path;
+      save();
+      showToast(`Signed PDF saved: ${res.filename}`, 'ok');
+      // Re-render file buttons to show signed PDF button
+      const expRow = document.getElementById(`exp-files-${assignId}`);
+      if (expRow) renderFileButtons(a, expRow);
+    } else {
+      showToast(`PDF conversion failed: ${res.error}`, 'err');
+    }
+  }
+
+  document.getElementById('sign-cancel').addEventListener('click', () => {
+    document.getElementById('sign-modal').classList.remove('open');
+    signTargetId = null;
+  });
+  document.getElementById('sign-modal').addEventListener('click', e => {
+    if (e.target === document.getElementById('sign-modal')) {
+      document.getElementById('sign-modal').classList.remove('open');
+      signTargetId = null;
+    }
+  });
+
+
+  // ── Stage change ──────────────────────────────────────────────
+  let pendingCompleteId = null;
+
+  function changeStage(id, newStage){
+    const a=assignments.find(x=>x.id===id); if(!a) return;
+    if (newStage === 'completed') {
+      pendingCompleteId = id;
+      const modal = document.getElementById('complete-modal');
+      if (modal) {
+        document.getElementById('complete-modal-body').textContent =
+          `"${a.projectName}" will be marked completed and hidden from the active view. You can still find it using the Completed filter, and change it back at any time.`;
+        modal.classList.add('open');
+      } else {
+        applyStageChange(id, newStage);
+      }
+      return;
+    }
+    applyStageChange(id, newStage);
+  }
+
+  function applyStageChange(id, newStage){
+    const a=assignments.find(x=>x.id===id); if(!a) return;
+    const newLabel=stageMap[newStage]?.label||newStage;
+    a.stage=newStage;
+    logActivity(`Stage changed: ${a.clientName} → ${newLabel}`,newStage);
+    save(); updateMetrics(); renderActivity(); render();
+    showToast(`Moved to ${newLabel}`,'ok');
+  }
+
+  // complete modal listeners — guarded in case modal doesn't exist
+  (function(){
+    const cancelBtn = document.getElementById('complete-cancel');
+    const confirmBtn = document.getElementById('complete-confirm');
+    const modal = document.getElementById('complete-modal');
+    if (cancelBtn) cancelBtn.addEventListener('click', () => { modal.classList.remove('open'); pendingCompleteId=null; });
+    if (confirmBtn) confirmBtn.addEventListener('click', () => { modal.classList.remove('open'); if(pendingCompleteId){applyStageChange(pendingCompleteId,'completed');pendingCompleteId=null;} });
+    if (modal) modal.addEventListener('click', e => { if(e.target===modal){modal.classList.remove('open');pendingCompleteId=null;} });
+  })();
+
+  // ── Billing ───────────────────────────────────────────────────
+  function renderBillingRows(a, container){
+    if(!container) return;
+    if(!a.billing||!a.billing.length){ container.innerHTML='<div style="font-size:12px;color:var(--text-tertiary);padding:8px 0;">No entries yet.</div>'; return; }
+    let html=`<table class="billing-table"><thead><tr><th>Invoice</th><th>Amount</th><th>Raised</th><th>Status</th><th>Received</th><th>Notes</th><th></th></tr></thead><tbody>`;
+    a.billing.forEach((b,i)=>{
+      html+=`<tr>
+        <td>${b.invoice||'—'}</td>
+        <td>${fmtFee(b.amount,b.currency)}</td>
+        <td>${b.dateRaised||'—'}</td>
+        <td><span class="${b.status==='Received'?'b-status-received':'b-status-raised'}">${b.status}</span></td>
+        <td>${b.dateReceived||'—'}</td>
+        <td style="color:var(--text-tertiary)">${b.notes||''}</td>
+        <td><button class="file-btn" style="padding:3px 8px;font-size:10px;" onclick="editBillingEntry(${a.id},${i})">Edit</button></td>
+      </tr>`;
+    });
+    html+=`</tbody></table>`;
+    container.innerHTML=html;
+  }
+
+  let billingTargetId=null, billingEditIdx=null;
+
+  function openBillingModal(id, editIdx=null){
+    billingTargetId=id; billingEditIdx=editIdx;
+    const isEdit = editIdx!==null;
+    const titleEl = document.getElementById('b-modal-title');
+    if(titleEl) titleEl.textContent = isEdit ? 'Edit billing entry' : 'Add billing entry';
+    const saveBtn = document.getElementById('b-save');
+    if(saveBtn) saveBtn.textContent = isEdit ? 'Save changes' : 'Save entry';
+    if (isEdit) {
+      const a=assignments.find(x=>x.id===id);
+      const b=a.billing[editIdx];
+      document.getElementById('b-invoice').value  = b.invoice||'';
+      document.getElementById('b-amount').value   = b.amount||'';
+      document.getElementById('b-currency').value = b.currency||'EUR';
+      document.getElementById('b-fee-symbol').textContent = (b.currency||'EUR')==='EUR'?'€':'₹';
+      document.getElementById('b-date').value     = b.dateRaised||'';
+      document.getElementById('b-status').value   = b.status||'Raised';
+      document.getElementById('b-received').value = b.dateReceived||'';
+      document.getElementById('b-notes').value    = b.notes||'';
+    }
+    document.getElementById('billing-modal').classList.add('open');
+    document.getElementById('b-invoice').focus();
+  }
+
+  function editBillingEntry(assignId, idx){ openBillingModal(assignId, idx); }
+
+  function closeBillingModal(){
+    document.getElementById('billing-modal').classList.remove('open');
+    ['b-invoice','b-amount','b-notes'].forEach(i=>document.getElementById(i).value='');
+    document.getElementById('b-status').value='Raised';
+    document.getElementById('b-currency').value='EUR';
+    document.getElementById('b-fee-symbol').textContent='€';
+    document.getElementById('b-date').value='';
+    document.getElementById('b-received').value='';
+    billingTargetId=null; billingEditIdx=null;
+  }
+
+  document.getElementById('b-cancel').addEventListener('click',closeBillingModal);
+  document.getElementById('billing-modal').addEventListener('click',e=>{ if(e.target===document.getElementById('billing-modal'))closeBillingModal(); });
+  document.getElementById('b-currency').addEventListener('change',()=>{ document.getElementById('b-fee-symbol').textContent=document.getElementById('b-currency').value==='EUR'?'€':'₹'; });
+
+  document.getElementById('b-save').addEventListener('click',()=>{
+    const a=assignments.find(x=>x.id===billingTargetId); if(!a)return;
+    if(!a.billing)a.billing=[];
+    const entry = {
+      invoice:      document.getElementById('b-invoice').value.trim(),
+      amount:       document.getElementById('b-amount').value,
+      currency:     document.getElementById('b-currency').value,
+      dateRaised:   document.getElementById('b-date').value,
+      status:       document.getElementById('b-status').value,
+      dateReceived: document.getElementById('b-received').value,
+      notes:        document.getElementById('b-notes').value.trim(),
+    };
+    if (billingEditIdx!==null) {
+      a.billing[billingEditIdx]=entry;
+      showToast('Entry updated','ok');
+    } else {
+      a.billing.push(entry);
+      showToast('Billing entry added','ok');
+    }
+    logActivity(`Billing — ${a.clientName}`,'data');
+    save(); render(); closeBillingModal();
+  });
+
+  // ── New Assignment Modal ─────────────────────────────────────
+  const clientInp     = document.getElementById('f-client');
+  const newClientBox  = document.getElementById('new-client-box');
+  let selectedClient  = null;
+  let reportCount     = 0;
+
+  function populateAnalysts(){
+    const sel = document.getElementById('f-analyst');
+    const analysts = JSON.parse(localStorage.getItem('rodl_analysts')||'["Sayali","Itesh","Soumitra","Ritesh","Anisha"]');
+    sel.innerHTML = '<option value="">Select analyst</option><option value="__new__">+ Add new</option>';
+    analysts.forEach(a=>{ const o=document.createElement('option'); o.value=a; o.textContent=a; sel.appendChild(o); });
+  }
+
+  function openModal(){
+    document.getElementById('modal-overlay').classList.add('open');
+    document.getElementById('report-cards').innerHTML='';
+    reportCount=0;
+    selectedClient=null;
+    clientInp.value='';
+    newClientBox.classList.remove('open');
+    ['f-project','f-remarks'].forEach(i=>{ const el=document.getElementById(i); if(el)el.value=''; });
+    ['f-date','f-start','f-report-date'].forEach(i=>{ const el=document.getElementById(i); if(el)el.value=''; });
+    document.getElementById('f-fee').value='';
+    document.getElementById('f-transaction').value='';
+    document.getElementById('f-currency').value='EUR';
+    document.getElementById('fee-symbol').textContent='€';
+    document.getElementById('fee-converted').textContent='';
+    document.getElementById('f-stage').value='data';
+    populateAnalysts();
+    validateForm();
+    clientInp.focus();
+  }
+
+  function closeModal(){
+    document.getElementById('modal-overlay').classList.remove('open');
+  }
+
+  document.getElementById('open-modal-btn').addEventListener('click', openModal);
+  document.getElementById('cancel-btn').addEventListener('click', closeModal);
+  document.getElementById('modal-overlay').addEventListener('click', e=>{
+    if(e.target===document.getElementById('modal-overlay')) closeModal();
+  });
+
+  // Client fuzzy search
+  clientInp.addEventListener('input', ()=>{
+    const q = clientInp.value.trim().toLowerCase();
+    selectedClient = null;
+    newClientBox.classList.remove('open');
+    const sugg = document.getElementById('client-suggestions');
+    if (!q) { sugg.innerHTML=''; sugg.style.display='none'; validateForm(); return; }
+    const matches = clients.filter(c=>
+      c.name.toLowerCase().includes(q) || (c.shortName||'').toLowerCase().includes(q)
+    ).slice(0,6);
+    if (!matches.length) { sugg.innerHTML=''; sugg.style.display='none'; validateForm(); return; }
+    sugg.style.display='block';
+    sugg.innerHTML = matches.map(c=>`<div class="sugg-item" data-id="${c.id}">${c.name}<span class="sugg-sub">${c.shortName||''}</span></div>`).join('');
+    sugg.querySelectorAll('.sugg-item').forEach(el=>{
+      el.addEventListener('click',()=>{
+        const c = clients.find(x=>x.id===el.dataset.id);
+        if(!c) return;
+        selectedClient=c;
+        clientInp.value=c.name;
+        sugg.innerHTML=''; sugg.style.display='none';
+        newClientBox.classList.remove('open');
+        updateFolderPreview();
+        validateForm();
+      });
+    });
+  });
+
+  document.getElementById('f-transaction').addEventListener('change',()=>{
+    const tx = document.getElementById('f-transaction').value;
+    document.getElementById('report-cards').innerHTML='';
+    reportCount=0;
+    const defaults = DEFAULT_REPORTS[tx]||[];
+    defaults.forEach(r=>addReportCard(r));
+    updateFolderPreview();
+    validateForm();
+  });
+
+  function updateFolderPreview(){
+    const cn  = sanitize(clientInp.value.trim())||'...';
+    const tx  = document.getElementById('f-transaction').value;
+    const dt  = document.getElementById('f-date').value;
+    const sep = '\\';
+    const assignFolder = tx&&dt ? makeFolderName(tx,dt) : '...';
+    const clientId = selectedClient?.id || sanitize(cn).substring(0,8)+'XXXX';
+    document.getElementById('preview-client').textContent = cn+clientId.substring(0,4);
+    document.getElementById('preview-assign').textContent = assignFolder;
+    const reports = getReportsFromForm().filter(r=>r.template&&!r.template.startsWith('No')&&!r.template.startsWith('External'));
+    document.getElementById('preview-reports').textContent = reports.length ? reports.map(r=>r.template).join(', ') : '';
+  }
+
+  function validateForm(){
+    const ok = clientInp.value.trim() &&
+               document.getElementById('f-transaction').value &&
+               document.getElementById('f-date').value &&
+               document.getElementById('f-analyst').value &&
+               document.getElementById('f-analyst').value !== '__new__';
+    document.getElementById('create-btn').disabled = !ok;
+    updateFolderPreview();
+  }
+
+  [clientInp,
+   document.getElementById('f-project'),
+   document.getElementById('f-date'),
+   document.getElementById('f-start'),
+  ].forEach(el=>el&&el.addEventListener('input',validateForm));
+  document.getElementById('f-transaction').addEventListener('change',validateForm);
+  document.getElementById('f-analyst').addEventListener('change',()=>{
+    if(document.getElementById('f-analyst').value==='__new__'){
+      const name=(prompt('New analyst name:')||'').trim();
+      if(name){
+        const analysts=JSON.parse(localStorage.getItem('rodl_analysts')||'[]');
+        if(!analysts.includes(name)){ analysts.push(name); localStorage.setItem('rodl_analysts',JSON.stringify(analysts)); }
+        populateAnalysts();
+        document.getElementById('f-analyst').value=name;
+      } else {
+        document.getElementById('f-analyst').value='';
+      }
+    }
+    validateForm();
+  });
+  document.getElementById('f-currency').addEventListener('change',()=>{
+    document.getElementById('fee-symbol').textContent=document.getElementById('f-currency').value==='EUR'?'€':'₹';
+    document.getElementById('fee-converted').textContent=fmtConverted(document.getElementById('f-fee').value,document.getElementById('f-currency').value);
+  });
+  document.getElementById('f-fee').addEventListener('input',()=>{
+    document.getElementById('fee-converted').textContent=fmtConverted(document.getElementById('f-fee').value,document.getElementById('f-currency').value);
+  });
+
+  // Report cards
+  function updateReportTemplate(idx){
+    const ib=document.querySelector(`.r-issuedby[data-idx="${idx}"]`)?.value;
+    const sm=document.querySelector(`.r-submethod[data-idx="${idx}"]`)?.value;
+    const tx=document.getElementById('f-transaction').value;
+    const tpl=getTemplate(ib,tx,sm);
+    const el=document.getElementById(`r-template-${idx}`);
+    if(el) el.textContent=tpl||(ib==='RV'?'External — tracked only':ib==='Internal'?'No template yet':'No template');
+    // show/hide RV notice
+    const hasRV=[...document.querySelectorAll('.r-issuedby')].some(s=>s.value==='RV');
+    document.getElementById('rv-notice').style.display=hasRV?'block':'none';
+    validateForm();
+  }
+
+  function getReportsFromForm(){
+    return [...document.querySelectorAll('.report-card')].map(card=>{
+      const idx=card.dataset.idx;
+      return {
+        issuedBy:    card.querySelector(`.r-issuedby[data-idx="${idx}"]`)?.value,
+        issuedUnder: card.querySelector(`.r-issuedunder[data-idx="${idx}"]`)?.value,
+        method:      card.querySelector(`.r-method[data-idx="${idx}"]`)?.value,
+        subMethod:   card.querySelector(`.r-submethod[data-idx="${idx}"]`)?.value,
+        signedBy:    card.querySelector(`.r-signedby[data-idx="${idx}"]`)?.value,
+        template:    document.getElementById(`r-template-${idx}`)?.textContent,
+        status:      'Pending',
+        filePath:    null,
+      };
+    });
+  }
+
+  function addReportCard(defaults={}){
+    const idx=reportCount++;
+    const card=document.createElement('div');
+    card.className='report-card'; card.dataset.idx=idx;
+    card.innerHTML=`
+      <div class="report-card-head">
+        <span class="report-card-title">Report ${idx+1}</span>
+        <button class="remove-report-btn" onclick="this.closest('.report-card').remove();updateReportTemplate(${idx});validateForm();">✕</button>
+      </div>
+      <div class="field-row">
+        <div>
+          <label class="flabel">Issued by</label>
+          <select class="fselect r-issuedby" data-idx="${idx}">
+            <option value="CA"${defaults.issuedBy==='CA'?' selected':''}>CA</option>
+            <option value="RV"${defaults.issuedBy==='RV'?' selected':''}>RV</option>
+            <option value="Internal"${defaults.issuedBy==='Internal'?' selected':''}>Internal</option>
+            <option value="Not issued"${defaults.issuedBy==='Not issued'?' selected':''}>Not issued</option>
+          </select>
+        </div>
+        <div>
+          <label class="flabel">Issued under</label>
+          <select class="fselect r-issuedunder" data-idx="${idx}">
+            <option value="FEMA"${defaults.issuedUnder==='FEMA'?' selected':''}>FEMA</option>
+            <option value="Income Tax Act"${defaults.issuedUnder==='Income Tax Act'?' selected':''}>Income Tax Act</option>
+            <option value="Transfer Pricing"${defaults.issuedUnder==='Transfer Pricing'?' selected':''}>Transfer Pricing</option>
+            <option value="Companies Act"${defaults.issuedUnder==='Companies Act'?' selected':''}>Companies Act</option>
+            <option value="IndAS"${defaults.issuedUnder==='IndAS'?' selected':''}>IndAS</option>
+            <option value="Internal"${defaults.issuedUnder==='Internal'?' selected':''}>Internal</option>
+            <option value="NA"${defaults.issuedUnder==='NA'?' selected':''}>NA</option>
+          </select>
+        </div>
+      </div>
+      <div class="field-row">
+        <div>
+          <label class="flabel">Method</label>
+          <select class="fselect r-method" data-idx="${idx}">
+            <option value="Income"${defaults.method==='Income'?' selected':''}>Income</option>
+            <option value="Market"${defaults.method==='Market'?' selected':''}>Market</option>
+            <option value="Asset"${defaults.method==='Asset'?' selected':''}>Asset</option>
+          </select>
+        </div>
+        <div>
+          <label class="flabel">Sub-method</label>
+          <select class="fselect r-submethod" data-idx="${idx}">
+            <option value="DCF"${defaults.subMethod==='DCF'?' selected':''}>DCF</option>
+            <option value="11UA"${defaults.subMethod==='11UA'?' selected':''}>11UA</option>
+            <option value="NAV"${defaults.subMethod==='NAV'?' selected':''}>NAV</option>
+            <option value="MPEEM"${defaults.subMethod==='MPEEM'?' selected':''}>MPEEM</option>
+            <option value="CCM"${defaults.subMethod==='CCM'?' selected':''}>CCM</option>
+          </select>
+        </div>
+      </div>
+      <div class="field-row">
+        <div>
+          <label class="flabel">Signed by</label>
+          <select class="fselect r-signedby" data-idx="${idx}">
+            <option value="Ankur Bhardwaj"${defaults.signedBy==='Ankur Bhardwaj'?' selected':''}>Ankur Bhardwaj</option>
+            <option value="External"${defaults.signedBy==='External'?' selected':''}>External</option>
+          </select>
+        </div>
+        <div>
+          <label class="flabel">Template</label>
+          <div class="finput" id="r-template-${idx}" style="font-size:11px;color:var(--text-tertiary);cursor:default;padding-top:10px;">—</div>
+        </div>
+      </div>`;
+    document.getElementById('report-cards').appendChild(card);
+    card.querySelectorAll('select').forEach(s=>s.addEventListener('change',()=>updateReportTemplate(idx)));
+    updateReportTemplate(idx);
+  }
+
+  document.getElementById('add-report-btn').addEventListener('click',()=>addReportCard());
+
+  // Create assignment
+  document.getElementById('create-btn').addEventListener('click', async ()=>{
+    const clientName = clientInp.value.trim();
+    if(!clientName){ showToast('Client name required','err'); return; }
+    const tx        = document.getElementById('f-transaction').value;
+    const dateVal   = document.getElementById('f-date').value;
+    const startVal  = document.getElementById('f-start').value;
+    const reportDateVal = document.getElementById('f-report-date')?.value||'';
+    const analyst   = document.getElementById('f-analyst').value;
+    const feeAmount = document.getElementById('f-fee').value;
+    const feeCurrency= document.getElementById('f-currency').value;
+    const remarks   = document.getElementById('f-remarks').value.trim();
+    const projectName = document.getElementById('f-project').value.trim()||(clientName+' — '+tx);
+    const reports   = getReportsFromForm();
+    const stage     = document.getElementById('f-stage').value;
+
+    const displayDate  = fromInputDate(dateVal);
+    const assignFolder = makeFolderName(tx,dateVal);
+    const sep          = '\\';
+
+    // Resolve or create client
+    let client = selectedClient;
+    if(!client){
+      const short = document.getElementById('f-short')?.value.trim()||sanitize(clientName).substring(0,8);
+      const existing = clients.find(c=>c.name.toLowerCase()===clientName.toLowerCase());
+      if(existing){ client=existing; }
+      else {
+        client = {
+          id:       Date.now()+'C',
+          name:     clientName,
+          shortName:short,
+          cin:      document.getElementById('f-cin')?.value.trim()||'',
+          sector:   document.getElementById('f-sector')?.value.trim()||'',
+          country:  document.getElementById('f-country')?.value.trim()||'',
+        };
+        clients.push(client);
+      }
+    }
+
+    const clientFolder  = sanitize(client.name)+(client.id||'').toString().slice(-4);
+    const fullPath      = WORKING_DIR+sep+clientFolder+sep+assignFolder;
+    const reportTemplates = reports.filter(r=>r.template&&!r.template.startsWith('No')&&!r.template.startsWith('External')).map(r=>r.template);
+
+    document.getElementById('create-btn').textContent='Creating...';
+    document.getElementById('create-btn').disabled=true;
+    showToast('Creating assignment folder...','info');
+
+    const res = await callServer('/create-assignment',{
+      client_name:      clientName,
+      project_name:     projectName,
+      short_name:       client.shortName||'',
+      assignment_type:  tx,
+      value_date:       displayDate,
+      folder_name:      assignFolder,
+      client_folder:    clientFolder,
+      report_templates: reportTemplates,
+    });
+
+    document.getElementById('create-btn').textContent='Create assignment';
+    if(!res.success){ showToast(`Error: ${res.error}`,'err'); document.getElementById('create-btn').disabled=false; return; }
+
+    const reportsWithPaths = reports.map(r=>({ ...r, filePath:null }));
+
+    assignments.unshift({
+      id:           Date.now(),
+      clientId:     client.id,
+      clientName,
+      projectName,
+      transaction:  tx,
+      valueDate:    displayDate,
+      startDate:    startVal?fromInputDate(startVal):'',
+      reportDate:   reportDateVal?fromInputDate(reportDateVal):'',
+      analyst,
+      feeAmount,
+      feeCurrency,
+      remarks,
+      stage,
+      billingStatus:'Pending',
+      billing:      [],
+      folderPath:   fullPath,
+      reports:      reportsWithPaths,
+      paths:{
+        irl: `${fullPath}${sep}02_IRL${sep}IRL_${assignFolder}.xlsx`,
+        dcf: `${fullPath}${sep}03_Working${sep}DCF_${assignFolder}.xlsx`,
+      },
+      createdAt: new Date().toISOString(),
+    });
+    logActivity(`New assignment — ${clientName} (${tx})`,stage);
+    save(); updateMetrics(); renderActivity(); render(); closeModal();
+    showToast(`Assignment created — ${clientName}`,'ok');
+    document.getElementById('create-btn').disabled=false;
+  });
+
+
+  // Close modal X button
+  document.getElementById('close-modal-btn').addEventListener('click', closeModal);
+
+  // ── Dev test data ─────────────────────────────────────────────
+  const DEV_CLIENTS = [
+    {name:'Hawle Armaturen GmbH',       shortName:'Hawle',    cin:'U29299MH2010FTC123001', sector:'Engineering',    country:'Austria'},
+    {name:'Dornier MedTech GmbH',       shortName:'Dornier',  cin:'U33112MH2008FTC123002', sector:'Medical Devices',country:'Germany'},
+    {name:'Elmos Semiconductor SE',     shortName:'Elmos',    cin:'U31909MH2012FTC123003', sector:'Semiconductors', country:'Germany'},
+    {name:'Wika Instruments India Ltd', shortName:'Wika',     cin:'U33122MH2001FTC123007', sector:'Instrumentation',country:'Germany'},
+    {name:'Gedia Automotive Group',     shortName:'Gedia',    cin:'U34300MH2007FTC123009', sector:'Auto Components',country:'Germany'},
+  ];
+  const DEV_TRANSACTIONS = ['Primary Infusion','Share Transfer','ECB Conversion'];
+  const DEV_ANALYSTS     = ['Sayali','Itesh','Soumitra','Ritesh'];
+  const DEV_STAGES       = ['bid','data','working','report'];
+  const DEV_FEES         = ['1500','2000','2500','3000'];
+  const DEV_DATES        = ['2025-12-31','2026-03-31','2025-09-30','2026-06-30'];
+  const DEV_STARTS       = ['2025-11-01','2025-12-01','2026-01-01','2025-10-01'];
+
+  function rnd(arr){ return arr[Math.floor(Math.random()*arr.length)]; }
+  function rndId(){ return Math.random().toString(36).substring(2,6).toUpperCase(); }
+
+  function fillTestData(){
+    const client  = rnd(DEV_CLIENTS);
+    const tx      = rnd(DEV_TRANSACTIONS);
+    const analyst = rnd(DEV_ANALYSTS);
+    const stage   = rnd(DEV_STAGES);
+    const fee     = rnd(DEV_FEES);
+    const date    = rnd(DEV_DATES);
+    const start   = rnd(DEV_STARTS);
+    const uid     = rndId();
+
+    const uniqueName  = `${client.name} [${uid}]`;
+    const uniqueShort = `${client.shortName}_${uid}`;
+
+    clientInp.value = uniqueName;
+    selectedClient  = null;
+    newClientBox.classList.add('open');
+
+    const setVal = (id,v) => { const el=document.getElementById(id); if(el) el.value=v; };
+    setVal('f-short',   uniqueShort);
+    setVal('f-cin',     client.cin);
+    setVal('f-sector',  client.sector);
+    setVal('f-country', client.country);
+    setVal('f-project', `${client.shortName} — ${tx} [${uid}]`);
+    setVal('f-date',    date);
+    setVal('f-start',   start);
+    setVal('f-stage',   stage);
+    setVal('f-fee',     fee);
+    setVal('f-currency','EUR');
+    document.getElementById('fee-symbol').textContent = '€';
+    document.getElementById('fee-converted').textContent = fmtConverted(fee,'EUR');
+    setVal('f-remarks', `Dev test — ${uid}`);
+
+    document.getElementById('f-transaction').value = tx;
+    document.getElementById('f-transaction').dispatchEvent(new Event('change'));
+
+    populateAnalysts();
+    setVal('f-analyst', analyst);
+
+    validateForm();
+    showToast(`Test data filled — ${client.shortName} [${uid}]`,'info');
+  }
+
+  document.getElementById('dev-fill-btn').addEventListener('click', fillTestData);
+
+  document.addEventListener('keydown', e => {
+    if (e.ctrlKey && e.shiftKey && e.key === 'T') {
+      e.preventDefault();
+      if (!document.getElementById('modal-overlay').classList.contains('open')) {
+        openModal(); setTimeout(fillTestData, 50);
+      } else { fillTestData(); }
+    }
+  });
+
+  // ── IRL upload ────────────────────────────────────────────────
+  let irlUploadTargetId = null;
+
+  function triggerIRLUpload(assignId) {
+    irlUploadTargetId = assignId;
+    document.getElementById('irl-upload-input').value = '';
+    document.getElementById('irl-upload-input').click();
+  }
+
+  document.getElementById('irl-upload-input').addEventListener('change', async function() {
+    const file = this.files[0];
+    if (!file || !irlUploadTargetId) return;
+
+    const a = assignments.find(x => x.id === irlUploadTargetId);
+    if (!a) return;
+
+    showToast('Uploading IRL...', 'info');
+
+    const formData = new FormData();
+    formData.append('token',              TOKEN);
+    formData.append('assignment_folder',  a.folderPath);
+    formData.append('short_name',         a.clientName.split(' ')[0] || 'Client');
+    formData.append('value_date',         a.valueDate || '');
+    formData.append('file',               file);
+
+    try {
+      const res = await fetch(`${SERVER}/upload-irl`, {
+        method: 'POST',
+        body:   formData,
+      });
+      const data = await res.json();
+
+      if (data.success) {
+        // Update IRL path in assignment
+        a.paths.irl = data.saved_as;
+
+        // Auto-advance stage to working if currently data pending
+        if (a.stage === 'data') {
+          a.stage = 'working';
+          logActivity(`IRL received — ${a.clientName} → Working pending`, 'working');
+        } else {
+          logActivity(`IRL uploaded — ${a.clientName}`, 'data');
+        }
+
+        save(); updateMetrics(); renderActivity(); render();
+
+        const count = data.field_count || 0;
+        showToast(`IRL uploaded — ${count} field${count!==1?'s':''} written to DCF`, 'ok');
+
+        // Show any warnings
+        if (data.warnings && data.warnings.length) {
+          setTimeout(() => showToast(data.warnings[0], 'info'), 3500);
+        }
+      } else {
+        showToast(`Upload failed: ${data.error}`, 'err');
+      }
+    } catch (e) {
+      console.error('IRL upload error:', e);
+      showToast(`Upload failed: ${e.message || 'Network error'}`, 'err');
+    }
+
+    irlUploadTargetId = null;
+  });
+
+
+  // ── Client floating card ─────────────────────────────────────
+  let cpanelClientId = null;
+  let cpanelEditMode = false;
+  let cpanelActiveAssign = null;
+
+  function openClientPanel(clientId, anchorEl) {
+    const client = clients.find(c => c.id === clientId);
+    if (!client) { showToast('Client profile not found','err'); return; }
+    cpanelClientId    = clientId;
+    cpanelEditMode    = false;
+    cpanelActiveAssign = null;
+
+    // Centre on screen
+    const card = document.getElementById('cpanel');
+    card.style.top  = '50%';
+    card.style.left = '50%';
+    card.style.transform = 'translate(-50%, -50%)';
+
+    renderClientCard(client);
+    card.classList.add('open');
+    document.getElementById('cpanel-overlay').classList.add('open');
+  }
+
+  function closeClientPanel() {
+    document.getElementById('cpanel').classList.remove('open');
+    document.getElementById('cpanel-overlay').classList.remove('open');
+    cpanelClientId = null; cpanelEditMode = false; cpanelActiveAssign = null;
+  }
+
+  // ── Date helpers ─────────────────────────────────────────────
+  const MONTHS_TO_NUM = {Jan:'01',Feb:'02',Mar:'03',Apr:'04',May:'05',Jun:'06',Jul:'07',Aug:'08',Sep:'09',Oct:'10',Nov:'11',Dec:'12'};
+  const NUM_TO_MON    = ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+  // Any format → "YYYY-MM-DD" for date input value
+  function toInputDate(v) {
+    if (!v || typeof v !== 'string') return '';
+    v = v.trim();
+    if (!v) return '';
+    // Already YYYY-MM-DD
+    if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+    // "31 Mar 2026"
+    const m = v.match(/^(\d{1,2})\s([A-Za-z]{3})\s(\d{4})$/);
+    if (m) {
+      const mon = MONTHS_TO_NUM[m[2]] || '01';
+      return m[3] + '-' + mon + '-' + m[1].padStart(2,'0');
+    }
+    return '';
+  }
+
+  // Any format → "dd MMM yyyy" for display
+  function fromInputDate(v) {
+    if (!v || typeof v !== 'string') return '';
+    v = v.trim();
+    if (!v) return '';
+    // Already "dd MMM yyyy"
+    if (/^\d{1,2}\s[A-Za-z]{3}\s\d{4}$/.test(v)) {
+      const parts = v.split(' ');
+      return parts[0].padStart(2,'0') + ' ' + parts[1] + ' ' + parts[2];
+    }
+    // YYYY-MM-DD
+    const m = v.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (m) {
+      const mon = NUM_TO_MON[parseInt(m[2])] || m[2];
+      return m[3] + ' ' + mon + ' ' + m[1];
+    }
+    return '';
+  }
+
+  function fv(v, editable=false, id='', type='text') {
+    if (editable) {
+      if (type==='date') {
+        const inputVal = toInputDate(v);
+        return `<input class="cpanel-input" id="${id}" type="date" value="${inputVal}" style="width:100%;text-align:right;color-scheme:dark;" />`;
+      }
+      if (type==='number') {
+        return `<input class="cpanel-input" id="${id}" type="number" min="0" step="1" value="${v||''}" style="width:100%;text-align:right;" />`;
+      }
+      return `<input class="cpanel-input" id="${id}" type="text" value="${(v||'').replace(/"/g,'&quot;')}" style="width:100%;text-align:right;" />`;
+    }
+    // In view mode, normalise date display
+    if (type==='date' && v) return `<span class="cpanel-value">${fromInputDate(toInputDate(v))}</span>`;
+    return v ? `<span class="cpanel-value">${v}</span>` : `<span class="cpanel-value empty">—</span>`;
+  }
+
+  function fsel(opts, cur, id) {
+    return `<select class="cpanel-input" id="${id}" style="width:100%;text-align:right;appearance:none;">${opts.map(o=>`<option${o===cur?' selected':''}>${o}</option>`).join('')}</select>`;
+  }
+
+  function logChange(assignmentId, field, oldVal, newVal) {
+    const now  = new Date();
+    const time = now.toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hour12:true});
+    const a    = assignments.find(x=>x.id===assignmentId);
+    if (!a) return;
+    if (!a.changelog) a.changelog = [];
+    a.changelog.unshift({ field, oldVal:String(oldVal||'—'), newVal:String(newVal||'—'), time });
+    if (a.changelog.length > 50) a.changelog = a.changelog.slice(0,50);
+  }
+
+  const LOGGED_FIELDS = new Set(['feeAmount','feeCurrency','valueDate','analyst','clientName']);
+
+  function renderClientCard(client) {
+    document.getElementById('cpanel-title').textContent = client.name;
+    document.getElementById('cpanel-sub').textContent   = [client.sector, client.country].filter(Boolean).join(' · ');
+    const hdrEdit = document.getElementById('cpanel-header-edit');
+    if (hdrEdit) hdrEdit.style.display = cpanelEditMode ? 'none' : '';
+
+    const body = document.getElementById('cpanel-body');
+    const clientAssignments = assignments.filter(a=>a.clientId===client.id && a.stage!=='deleted');
+    if (!cpanelActiveAssign && clientAssignments.length) cpanelActiveAssign = clientAssignments[0].id;
+    const activeA = clientAssignments.find(a=>a.id===cpanelActiveAssign) || clientAssignments[0];
+    const log     = activeA ? (activeA.changelog||[]) : [];
+    const E       = cpanelEditMode;
+
+    // Left col — client profile
+    const leftCol = `<div class="cpanel-col cpanel-col-left" style="${E?'background:rgba(74,222,128,.03);':''}">
+      <div class="cpanel-section-title" style="margin-bottom:10px;">Client</div>
+      <div class="cpanel-field"><span class="cpanel-label">Full name</span>${fv(client.name,E,'cp-name')}</div>
+      <div class="cpanel-field"><span class="cpanel-label">Short name</span>${fv(client.shortName,E,'cp-short')}</div>
+      <div class="cpanel-field"><span class="cpanel-label">CIN</span>${fv(client.cin,E,'cp-cin')}</div>
+      <div class="cpanel-field"><span class="cpanel-label">Sector</span>${fv(client.sector,E,'cp-sector')}</div>
+      <div class="cpanel-field"><span class="cpanel-label">Country</span>${fv(client.country,E,'cp-country')}</div>
+      <div style="margin-top:10px;font-size:10px;color:var(--text-tertiary);">${clientAssignments.length} assignment${clientAssignments.length!==1?'s':''}</div>
+    </div>`;
+
+    // Right col — assignment
+    let rightInner = '';
+    if (activeA) {
+      const rtagHtml = (activeA.reports||[]).map(r=>{
+        const cls = r.issuedBy==='CA'?'rtag-ca':r.issuedBy==='RV'?'rtag-rv':r.issuedBy==='Internal'?'rtag-int':'rtag-none';
+        return `<span class="rtag ${cls}" style="font-size:9px;">${[r.issuedBy,r.issuedUnder,r.subMethod].filter(Boolean).join(' · ')}</span>`;
+      }).join('');
+
+      rightInner = `
+        <div class="cpanel-section-title" style="margin-bottom:8px;">Assignment</div>
+        <div class="cpanel-tabs" id="cp-tabs" style="margin-bottom:10px;">
+          ${clientAssignments.map(a=>`<button class="cpanel-tab${a.id===cpanelActiveAssign?' active':''}" data-aid="${a.id}">${a.transaction}</button>`).join('')}
+        </div>
+        <div class="cpanel-field"><span class="cpanel-label">Project</span>${fv(activeA.projectName,E,'cp-project')}</div>
+        <div class="cpanel-field"><span class="cpanel-label">Value date</span>${fv(activeA.valueDate,E,'cp-vdate','date')}</div>
+        <div class="cpanel-field"><span class="cpanel-label">Start date</span>${fv(activeA.startDate,E,'cp-sdate','date')}</div>
+        <div class="cpanel-field"><span class="cpanel-label">Report date</span>${fv(activeA.reportDate,E,'cp-rdate','date')}</div>
+        <div class="cpanel-field"><span class="cpanel-label">RODL person</span>${E ? fsel(analysts,activeA.analyst,'cp-analyst') : fv(activeA.analyst)}</div>
+        <div class="cpanel-field"><span class="cpanel-label">Fee</span>${fv(activeA.feeAmount,E,'cp-fee','number')}</div>
+        <div class="cpanel-field"><span class="cpanel-label">Currency</span>${E ? fsel(['EUR','INR'],activeA.feeCurrency,'cp-curr') : fv(activeA.feeCurrency)}</div>
+        <div class="cpanel-field"><span class="cpanel-label">Stage</span>${fv(stageMap[activeA.stage]?.label)}</div>
+        <div class="cpanel-field"><span class="cpanel-label">Remarks</span>${fv(activeA.remarks,E,'cp-remarks')}</div>
+        <div class="cpanel-field"><span class="cpanel-label">Reports</span><span class="cpanel-value" style="display:flex;flex-wrap:wrap;gap:3px;justify-content:flex-end;">${rtagHtml||'—'}</span></div>
+        ${E ? `<div style="display:flex;gap:6px;margin-top:14px;">
+          <button class="cpanel-save-btn" id="cp-save">Save &amp; sync</button>
+          <button class="cpanel-cancel-btn" id="cp-cancel-edit">Cancel</button>
+        </div>` : ''}
+        ${log.length && !E ? `
+          <hr class="cpanel-divider" style="margin:10px 0;"/>
+          <div class="cpanel-section-title">Change log</div>
+          <div class="changelog">${log.slice(0,6).map(l=>`
+            <div class="changelog-item">
+              <span class="changelog-time">${l.time}</span>
+              <span class="changelog-text"><span class="changelog-field">${l.field}</span>: <span class="changelog-old">${l.oldVal}</span> → <span class="changelog-new">${l.newVal}</span></span>
+            </div>`).join('')}
+          </div>` : ''}`;
+    } else {
+      rightInner = `<div style="font-size:11px;color:var(--text-tertiary);">No assignments yet.</div>`;
+    }
+
+    const rightCol = `<div class="cpanel-col cpanel-col-right" style="${E?'background:rgba(74,222,128,.03);':''}">${rightInner}</div>`;
+    body.innerHTML = leftCol + rightCol;
+
+    // Tabs
+    document.getElementById('cp-tabs')?.addEventListener('click', e=>{
+      const tab = e.target.closest('.cpanel-tab');
+      if (!tab) return;
+      cpanelActiveAssign = parseInt(tab.dataset.aid);
+      renderClientCard(client);
+    });
+
+    if (!E) return;
+
+    // Save
+    document.getElementById('cp-save')?.addEventListener('click', async () => {
+      const oldName    = client.name;
+      const oldVdate   = activeA.valueDate;
+      const oldAnalyst = activeA.analyst;
+      const oldFee     = activeA.feeAmount;
+
+      client.name      = document.getElementById('cp-name')?.value.trim()    || client.name;
+      client.shortName = document.getElementById('cp-short')?.value.trim()   || client.shortName;
+      client.cin       = document.getElementById('cp-cin')?.value.trim()     || '';
+      client.sector    = document.getElementById('cp-sector')?.value.trim()  || '';
+      client.country   = document.getElementById('cp-country')?.value.trim() || '';
+
+      const newProject = document.getElementById('cp-project')?.value.trim();
+      const newVdateRaw = document.getElementById('cp-vdate')?.value;
+      const newVdate    = newVdateRaw ? fromInputDate(newVdateRaw) : activeA.valueDate;
+      const newSdateRaw  = document.getElementById('cp-sdate')?.value;
+      const newRdateRaw  = document.getElementById('cp-rdate')?.value;
+      const newSdate    = newSdateRaw  ? fromInputDate(newSdateRaw)  : activeA.startDate;
+      const newRdate    = newRdateRaw   ? fromInputDate(newRdateRaw)   : activeA.reportDate;
+      const newAnalyst = document.getElementById('cp-analyst')?.value;
+      const newFee     = document.getElementById('cp-fee')?.value;
+      const newCurr    = document.getElementById('cp-curr')?.value;
+      const newRemarks = document.getElementById('cp-remarks')?.value.trim();
+
+      if (client.name !== oldName)         assignments.filter(a=>a.clientId===client.id).forEach(a=>{ logChange(a.id,'Client name',oldName,client.name); a.clientName=client.name; });
+      if (newVdate   !== oldVdate)         logChange(activeA.id,'Value date',  oldVdate,   newVdate);
+      if (newAnalyst !== oldAnalyst)       logChange(activeA.id,'RODL person', oldAnalyst, newAnalyst);
+      if (newFee     !== String(oldFee||'')) logChange(activeA.id,'Fee',       oldFee,     newFee);
+
+      if (newProject) activeA.projectName = newProject;
+      if (newVdate)   activeA.valueDate   = newVdate;
+      activeA.startDate   = newSdate   || activeA.startDate;
+      activeA.reportDate  = newRdate;
+      activeA.analyst     = newAnalyst || activeA.analyst;
+      activeA.feeAmount   = newFee     || activeA.feeAmount;
+      activeA.feeCurrency = newCurr    || activeA.feeCurrency;
+      activeA.remarks     = newRemarks;
+
+      save(); render();
+
+      // Sync DCF
+      const dcfFields = {};
+      if (client.name)         dcfFields.client_name  = client.name;
+      if (client.shortName)    dcfFields.short_name   = client.shortName;
+      if (activeA.projectName) dcfFields.project_name = activeA.projectName;
+      if (activeA.valueDate)   dcfFields.value_date   = activeA.valueDate;
+
+      if (activeA.folderPath && Object.keys(dcfFields).length) {
+        showToast('Syncing DCF...','info');
+        const res = await callServer('/populate-dcf', { assignment_folder: activeA.folderPath, fields: dcfFields });
+        res.success ? showToast('Saved & synced to DCF','ok') : showToast('Saved — DCF sync failed: '+res.error,'info');
+      } else {
+        showToast('Saved','ok');
+      }
+
+      cpanelEditMode = false;
+      renderClientCard(client);
+    });
+
+    document.getElementById('cp-cancel-edit')?.addEventListener('click', ()=>{ cpanelEditMode=false; renderClientCard(client); });
+  }
+
+  // Click client name link
+  document.getElementById('assignment-list').addEventListener('click', e => {
+    const link = e.target.closest('.client-name-link');
+    if (!link) return;
+    e.stopPropagation();
+    const clientId = parseInt(link.dataset.id);
+    if (clientId) openClientPanel(clientId, link);
+  });
+
+  document.getElementById('cpanel-close').addEventListener('click', closeClientPanel);
+  document.getElementById('cpanel-header-edit')?.addEventListener('click', ()=>{
+    cpanelEditMode = true;
+    const client = clients.find(c=>c.id===cpanelClientId);
+    if (client) renderClientCard(client);
+  });
+  document.getElementById('cpanel-overlay').addEventListener('click', closeClientPanel);
+
+
+  // ══════════════════════════════════════════════════════════════
+  // STARTUP HEALTH CHECK
+  // ══════════════════════════════════════════════════════════════
+  const CHECKS = [
+    {
+      id:'server', label:'Local server running', sub:'Run: py C:\\RODL\\rodl_server.py',
+      check: async () => {
+        try {
+          const r = await fetch(SERVER+'/ping', {signal:AbortSignal.timeout(3000)});
+          const d = await r.json();
+          return d.success ? {ok:true} : {ok:false, msg:'Server error'};
+        } catch { return {ok:false, msg:'Not reachable — start rodl_server.py first'}; }
+      }
+    },
+    {
+      id:'openpyxl', label:'openpyxl installed', sub:'Run: py -m pip install openpyxl',
+      check: async () => {
+        try {
+          const r = await fetch(SERVER+'/ping', {signal:AbortSignal.timeout(3000)});
+          const d = await r.json();
+          return d.openpyxl ? {ok:true} : {ok:false, msg:'Run: py -m pip install openpyxl'};
+        } catch { return {ok:false, msg:'Cannot check — server offline'}; }
+      }
+    },
+    {
+      id:'irl_template', label:'IRL template present', sub:'Place IRL_Template.xlsx in C:\\RODL\\Templates\\',
+      check: async () => {
+        try {
+          const r = await fetch(SERVER+'/ping', {signal:AbortSignal.timeout(3000)});
+          const d = await r.json();
+          return d.irl_template ? {ok:true} : {ok:false, msg:'IRL_Template.xlsx missing from C:\\RODL\\Templates\\'};
+        } catch { return {ok:false, msg:'Cannot check — server offline'}; }
+      }
+    },
+    {
+      id:'dcf_template', label:'DCF template present', sub:'Place DCF_Template.xlsx in C:\\RODL\\Templates\\',
+      check: async () => {
+        try {
+          const r = await fetch(SERVER+'/ping', {signal:AbortSignal.timeout(3000)});
+          const d = await r.json();
+          return d.dcf_template ? {ok:true} : {ok:false, msg:'DCF_Template.xlsx missing from C:\\RODL\\Templates\\'};
+        } catch { return {ok:false, msg:'Cannot check — server offline'}; }
+      }
+    },
+    {
+      id:'docx2pdf', label:'docx2pdf installed', sub:'Run: py -m pip install docx2pdf', optional:true,
+      check: async () => {
+        try {
+          const r = await fetch(SERVER+'/ping', {signal:AbortSignal.timeout(3000)});
+          const d = await r.json();
+          return d.docx2pdf ? {ok:true} : {ok:false, msg:'Optional — needed for Sign report. Run: py -m pip install docx2pdf'};
+        } catch { return {ok:false, msg:'Cannot check — server offline'}; }
+      }
+    },
+  ];
+
+  function renderCheckItem(check, state) {
+    const icons = {pending:'○', spin:'◌', ok:'✓', fail:'✗'};
+    const colors = {pending:'var(--text-tertiary)', spin:'var(--blue)', ok:'var(--green)', fail:'var(--red)'};
+    const bg = {pending:'rgba(180,178,169,.1)', spin:'rgba(91,159,212,.12)', ok:'rgba(74,222,128,.12)', fail:'rgba(248,113,113,.12)'};
+    const optTag = check.optional ? ' <span style="font-size:10px;color:var(--text-tertiary);">(optional)</span>' : '';
+    return '<div class="check-item" id="check-'+check.id+'">'
+      + '<div style="width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;flex-shrink:0;background:'+bg[state.icon]+';color:'+colors[state.icon]+';">'+icons[state.icon]+'</div>'
+      + '<div style="flex:1;">'
+      + '<div style="font-size:13px;font-weight:500;color:var(--text-primary);">'+check.label+optTag+'</div>'
+      + '<div style="font-size:11px;color:var(--text-tertiary);margin-top:2px;">'+(state.msg||check.sub)+'</div>'
+      + '</div></div>';
+  }
+
+  async function runStartupChecks() {
+    const screen = document.getElementById('startup-screen');
+    const list   = document.getElementById('check-list');
+    const status = document.getElementById('startup-status');
+    screen.style.display = 'flex';
+    document.getElementById('startup-retry').style.display = 'none';
+
+    // Render all pending
+    list.innerHTML = CHECKS.map(c => renderCheckItem(c, {icon:'pending'})).join('');
+
+    let allRequired = true;
+    // Run single ping first to get all statuses at once
+    let ping = null;
+    try {
+      const r = await fetch(SERVER+'/ping', {signal:AbortSignal.timeout(4000)});
+      ping = await r.json();
+    } catch { ping = null; }
+
+    for (const check of CHECKS) {
+      const el = document.getElementById('check-'+check.id);
+      if (el) el.outerHTML = renderCheckItem(check, {icon:'spin', msg:'Checking...'});
+      await new Promise(r=>setTimeout(r,300)); // small delay so user sees animation
+
+      let result;
+      if (!ping) {
+        result = check.id === 'server'
+          ? {ok:false, msg:'Not reachable — start rodl_server.py first'}
+          : {ok:false, msg:'Cannot check — server offline'};
+      } else {
+        const map = {server:ping.success, openpyxl:ping.openpyxl, irl_template:ping.irl_template, dcf_template:ping.dcf_template, docx2pdf:ping.docx2pdf};
+        result = map[check.id] ? {ok:true} : {ok:false, msg: check.id==='server' ? 'Server error' : (check.id==='docx2pdf' ? 'Optional — run: py -m pip install docx2pdf' : check.sub)};
+      }
+
+      const newEl = document.getElementById('check-'+check.id);
+      if (newEl) newEl.outerHTML = renderCheckItem(check, {icon:result.ok?'ok':'fail', msg:result.ok?'':result.msg});
+      if (!result.ok && !check.optional) allRequired = false;
+    }
+
+    if (allRequired) {
+      status.textContent = 'All systems ready.';
+      status.style.color = 'var(--green)';
+      setTimeout(()=>{ screen.style.display='none'; }, 900);
+    } else {
+      status.textContent = 'Fix the issues above to continue.';
+      status.style.color = 'var(--red)';
+      document.getElementById('startup-retry').style.display = 'inline-flex';
+    }
+  }
+
+  document.getElementById('startup-retry').addEventListener('click', runStartupChecks);
+  // ── end startup ───────────────────────────────────────────────
+
+  // ── Init ──────────────────────────────────────────────────────
+  const d=new Date();
+  document.getElementById('rdate').textContent=d.toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}).toUpperCase();
+  runStartupChecks();
+  checkServer(); setInterval(checkServer,30000); updateMetrics(); renderActivity(); render();
+  </script>
+  </div><!-- end home-page -->
+</body>
+</html>
